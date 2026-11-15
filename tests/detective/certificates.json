@@ -131,6 +131,12 @@
     "refusal": "",
     "standing": "complete"
   },
+  "Wesker/engine.py::form_b_equivalence": {
+    "cut_reasons": [],
+    "function_digest": "3a084a115ce4c558",
+    "refusal": "",
+    "standing": "complete"
+  },
   "Wesker/engine.py::form_b_output_modes": {
     "cut_reasons": [],
     "function_digest": "9e4ee52bb7aa38eb",
@@ -197,6 +203,12 @@
     "refusal": "",
     "standing": "complete"
   },
+  "Wesker/engine.py::value_search_standing": {
+    "cut_reasons": [],
+    "function_digest": "24226a9b6748f274",
+    "refusal": "",
+    "standing": "complete"
+  },
   "Wesker/interrupt.py::abandoned_worker_standing": {
     "cut_reasons": [],
     "function_digest": "ab396a2dc6f25ad2",
@@ -235,6 +247,18 @@
   "Wesker/memory_guard.py::speculative_address_cap": {
     "cut_reasons": [],
     "function_digest": "27c6be4e5615cca0",
+    "refusal": "",
+    "standing": "complete"
+  },
+  "Wesker/metrics.py::mcdc_site_outcome": {
+    "cut_reasons": [],
+    "function_digest": "5d4acf81edd0089f",
+    "refusal": "",
+    "standing": "complete"
+  },
+  "Wesker/metrics.py::mcdc_standing": {
+    "cut_reasons": [],
+    "function_digest": "90f4f4f7b8a8f763",
     "refusal": "",
     "standing": "complete"
   },
@@ -318,6 +342,36 @@
     "refusal": "",
     "standing": "complete"
   },
+  "Wesker/rates.py::kill_rate": {
+    "cut_reasons": [],
+    "function_digest": "5f213aa25a5bae29",
+    "refusal": "",
+    "standing": "complete"
+  },
+  "Wesker/rates.py::kill_rate_text": {
+    "cut_reasons": [],
+    "function_digest": "dbef0551deb4285d",
+    "refusal": "",
+    "standing": "complete"
+  },
+  "Wesker/rates.py::pct_text": {
+    "cut_reasons": [],
+    "function_digest": "d0d49a6f4e9145cc",
+    "refusal": "",
+    "standing": "complete"
+  },
+  "Wesker/rates.py::rate_pct": {
+    "cut_reasons": [],
+    "function_digest": "56e75f098abbdd02",
+    "refusal": "",
+    "standing": "complete"
+  },
+  "Wesker/rates.py::survivor_class": {
+    "cut_reasons": [],
+    "function_digest": "b75e6ff0d541d3ea",
+    "refusal": "",
+    "standing": "complete"
+  },
   "Wesker/swap_plan.py::swap_label": {
     "cut_reasons": [],
     "function_digest": "a4e1a445376e3f60",
@@ -332,7 +386,13 @@
   },
   "Wesker/swap_plan.py::swap_plan": {
     "cut_reasons": [],
-    "function_digest": "d15b60f8af8cfb83",
+    "function_digest": "1d07ab84e1a4f86d",
+    "refusal": "",
+    "standing": "complete"
+  },
+  "Wesker/tce.py::equivalence_class": {
+    "cut_reasons": [],
+    "function_digest": "17f06652818166c3",
     "refusal": "",
     "standing": "complete"
   },

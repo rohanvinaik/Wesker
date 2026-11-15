@@ -117,7 +117,15 @@ from .swap_plan import SWAP_PAIR_BUDGET
 #    (Not a bump: #44 added the rest of Def. 11.8's μ⁻ operators to the TWO-SIGN manifest, which
 #    moves only the `+neg` digest. The one-sign universe did not change, so its id and every
 #    one-sign receipt stay valid; a shared counter bump would have invalidated them for nothing.)
-POLICY_VERSION = 9
+# 10: SWAP no longer transposes two IDENTICAL argument expressions (W#53): `g(False, False, x)`
+#    generated a mutant byte-identical to its original, an empty-diff survivor no test can kill that a
+#    reader was then asked to prove equivalent. An identical pair is neither asked nor withheld (it is
+#    not a question), so it spends no budget. The corpus gained fp_swap_identical, without which no
+#    count would move. The same id records B-classes' observation repairs: each equivalence carries
+#    its warrant and only a bytecode proof leaves the kill rate's denominator, and a crash kill never
+#    ends a mutant's search for a value kill. Every verdict under policy 9 rests on a universe that
+#    held identical transpositions and on rates that excluded unproven candidates.
+POLICY_VERSION = 10
 
 # The behavioral fingerprint corpus: small functions that together reach every
 # category, every sub-mode, dead dimensions, the docstring skip, int
@@ -223,6 +231,10 @@ _FINGERPRINT_CORPUS: tuple[str, ...] = (
     # return is. Without this entry the corpus could not see the no-op target the operator
     # used to emit, and a cache keyed on the policy id would replay its empty-diff survivor.
     "def fp_return_none(x):\n    if x is None:\n        return None\n    return x\n",
+    # SWAP, policy 10 (W#53): the transposition of the two identical `False`s is not a target, the
+    # two distinct pairs are. Without this entry no corpus call holds two identical arguments, so
+    # the count would not move while the universe did.
+    "def fp_swap_identical(x):\n    return g(False, False, x)\n",
 )
 
 
@@ -308,6 +320,10 @@ def _categories(two_sign: bool = False) -> dict[str, dict[str, Any]]:
             # what makes a SWAP verdict a claim about the pairs ASKED rather than about all of
             # them. Every pair of a call with up to five positional arguments fits.
             "pair_budget": SWAP_PAIR_BUDGET,
+            "identical_pairs": (
+                "a pair whose two arguments are the same expression is not a question: "
+                "transposing it rewrites the call into itself (W#53)"
+            ),
             "pair_order": (
                 "nearest first, then by left index — every pair is one behavioral dimension, so "
                 "greedy marginal coverage ties and nearest-first is the deterministic tie-break"
@@ -457,8 +473,11 @@ def mutation_policy(two_sign: bool = False) -> MutationPolicy:
             ),
             (
                 "assertion kills (value-specified) are distinguished from "
-                "crash kills (run-only), and an assertion kill takes "
-                "precedence over a crash kill for the same mutant"
+                "crash kills (the run differed), and an assertion kill takes "
+                "precedence over a crash kill for the same mutant; a crash kill never "
+                "ends the mutant's search for a value kill: the remaining tests, and "
+                "every test a widen adds, still run against it, and only an assertion "
+                "or exception kill settles it"
             ),
             (
                 "each mutant observation of a test is bounded by a loop budget of "
@@ -509,7 +528,10 @@ def mutation_policy(two_sign: bool = False) -> MutationPolicy:
                 "mutant's the cap above); an input the original cannot finish inside its "
                 "budget is no evidence, a mutant that exceeds its budget where the "
                 "original finished is never equivalent, and equivalence is reported, "
-                "never silently claimed"
+                "never silently claimed; every equivalence carries its warrant: bytecode "
+                "identity is a proven equivalence, the only kind excluded from the kill "
+                "rate's denominator and never re-evaluated, and a probe agreement "
+                "(boundary or Form B) is a candidate-equivalent that stays in it"
             ),
             (
                 "covering-test scoping and categorical exclusion are "

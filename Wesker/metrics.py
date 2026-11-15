@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from Wesker.ci import completeness_warnings, describe_harness, profile_codebase
+from Wesker.rates import NONE_SCORED, kill_rate_text, pct_text
 from Wesker.self_profile import profiler_for_targets
 
 # ---------------------------------------------------------------------------
@@ -281,17 +282,39 @@ class _ConditionSite:
     description: str
 
 
-def _check_equivalent(mutated: str, filepath: str) -> bool:
-    """Check if a surviving boundary mutant is equivalent.
+def mcdc_site_outcome(returncode: int, timed_out: bool) -> str:
+    """What one MC/DC operator swap's suite run is evidence of (B-classes, pure — pinned).
 
-    If the mutant survived the full test suite — including boundary tests —
-    and compiles, both branches produce the same output at the boundary point.
+    Two readings here were false. A swap the suite did not fail on was counted COVERED whenever the
+    mutated file compiled, as "equivalent": every compiling survivor, so MC/DC read verified over
+    conditions no test distinguishes. And a run that timed out was counted killed, though a wall bound
+    shows only that the run did not finish in time.
+
+      "killed"        the suite failed under the swap (a nonzero exit)
+      "survived"      the suite passed under the swap: the condition is not covered, and nothing here
+                      shows the swap equivalent
+      "undetermined"  the run hit its timeout: no verdict, so neither covered nor uncovered
     """
-    try:
-        compile(mutated, filepath, "exec")
-    except SyntaxError:
-        return False
-    return True
+    if timed_out:
+        return "undetermined"
+    return "killed" if returncode != 0 else "survived"
+
+
+def mcdc_standing(covered: int, total: int, undetermined: int) -> str:
+    """The MC/DC verdict over ``total`` scored swaps, ``covered`` of them killed (B-classes, pure — pinned).
+
+    ``total`` counts the swaps that reached a verdict; ``undetermined`` the ones that did not, outside it.
+
+      "none_scored"  no swap reached a verdict: nothing was measured, so nothing is verified. This was
+                     ``verified: True`` over 0 conditions
+      "verified"     every scored swap was killed and none is undetermined
+      "partial"      some swap survived, or some reached no verdict
+    """
+    if total <= 0:
+        return NONE_SCORED
+    if covered == total and undetermined == 0:
+        return "verified"
+    return "partial"
 
 
 def _verify_mcdc_single(filepath: str, func_name: str) -> dict:
@@ -339,6 +362,7 @@ def _verify_mcdc_single(filepath: str, func_name: str) -> dict:
 
     covered = 0
     total = 0
+    undetermined = 0
     details = []
     path = Path(filepath)
 
@@ -347,57 +371,44 @@ def _verify_mcdc_single(filepath: str, func_name: str) -> dict:
         if mutated is None or mutated == source:
             continue
 
-        total += 1
         try:
             path.write_text(mutated)
-            result = subprocess.run(
-                [sys.executable, "-m", "pytest", "tests/", "-x", "-q", "--tb=no"],
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
-            killed = result.returncode != 0
-            if killed:
-                covered += 1
-                details.append(
-                    {
-                        "line": site.line,
-                        "swap": site.description,
-                        "killed": True,
-                        "equivalent": False,
-                    }
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-m", "pytest", "tests/", "-x", "-q", "--tb=no"],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
                 )
-            else:
-                is_equivalent = _check_equivalent(mutated, filepath)
-                if is_equivalent:
-                    covered += 1
-                details.append(
-                    {
-                        "line": site.line,
-                        "swap": site.description,
-                        "killed": False,
-                        "equivalent": is_equivalent,
-                    }
-                )
-        except subprocess.TimeoutExpired:
-            covered += 1
-            details.append(
-                {
-                    "line": site.line,
-                    "swap": site.description,
-                    "killed": True,
-                    "equivalent": False,
-                }
-            )
+                outcome = mcdc_site_outcome(result.returncode, False)
+            except subprocess.TimeoutExpired:
+                outcome = mcdc_site_outcome(0, True)
         finally:
             path.write_text(source)
+        # B-classes: only a kill covers a condition. A survivor is uncovered (compiling proves no
+        # equivalence), and a timeout is no verdict, kept out of the denominator and counted.
+        if outcome == "undetermined":
+            undetermined += 1
+        else:
+            total += 1
+            if outcome == "killed":
+                covered += 1
+        details.append(
+            {
+                "line": site.line,
+                "swap": site.description,
+                "killed": outcome == "killed",
+                "outcome": outcome,
+            }
+        )
 
     return {
         "function": func_name,
-        "status": "verified" if covered == total and total > 0 else "partial",
+        "status": mcdc_standing(covered, total, undetermined),
         "covered": covered,
         "total": total,
+        "undetermined": undetermined,
         "details": details,
     }
 
@@ -429,6 +440,7 @@ def _verify_mcdc(targets: list[tuple[str, str]]) -> dict:
     results = []
     total_covered = 0
     total_conditions = 0
+    total_undetermined = 0
 
     for filepath, func_name in targets:
         if not Path(filepath).exists():
@@ -437,15 +449,19 @@ def _verify_mcdc(targets: list[tuple[str, str]]) -> dict:
         results.append(result)
         total_covered += result["covered"]
         total_conditions += result["total"]
+        total_undetermined += result.get("undetermined", 0)
 
-    all_verified = all(r["status"] == "verified" for r in results if r["total"] > 0)
-
+    # One standing over the whole run (B-classes): 0 scored conditions is `none_scored`, never
+    # `verified: True` — `all(...)` over an empty sequence was the vacuous truth that said it was.
+    standing = mcdc_standing(total_covered, total_conditions, total_undetermined)
     return {
-        "verified": all_verified,
+        "verified": standing == "verified",
+        "standing": standing,
         "functions_checked": len(results),
         "functions_verified": sum(1 for r in results if r["status"] == "verified"),
         "conditions_covered": total_covered,
         "conditions_total": total_conditions,
+        "conditions_undetermined": total_undetermined,
         "results": results,
     }
 
@@ -531,26 +547,33 @@ def main():
     warnings = completeness_warnings(mutation)
     if warnings:
         print(warnings, file=sys.stderr)
-    equiv = mutation.get("total_equivalent", 0)
     universe = mutation.get("total_universe", 0)
-    equiv_note = f" ({equiv} equivalent)" if equiv else ""
     coverage_note = (
         f" [{mutation['total_mutants']}/{universe} sampled]"
         if universe > mutation["total_mutants"]
         else ""
     )
+    # The kill rate over the denominator it was computed from, the candidates named (B-classes).
+    rate_line = kill_rate_text(
+        mutation["total_killed"],
+        mutation["total_mutants"],
+        mutation.get("total_equivalent", 0),
+        mutation.get("total_candidate_equivalent", 0),
+    )
     print(
-        f"  Mutation: {mutation['total_killed']}/{mutation['total_mutants']} "
-        f"({mutation['kill_pct']}%) across {mutation['total_functions']} functions"
-        f"{equiv_note}{coverage_note}"
+        f"  Mutation: {rate_line}, across {mutation['total_functions']} functions"
+        f"{coverage_note}"
     )
     if mutation.get("total_dof"):
         print(
             f"  DOF: {mutation['total_dof_covered']}/{mutation['total_dof']} dimensions "
-            f"({mutation['dof_pct']}%) covered by {mutation['total_mutants']}/{universe} mutants"
+            f"({pct_text(mutation['dof_pct'])}) covered by "
+            f"{mutation['total_mutants']}/{universe} mutants"
         )
     for f, d in sorted(mutation["per_file"].items()):
-        status = "OK" if d["kill_pct"] == 100 else f"{d['kill_pct']}%"
+        # "OK" only for a measured 100: a file with nothing in its denominator (every scored
+        # mutant a proven equivalent) is `none_scored`, never "OK" (B-classes).
+        status = "OK" if d["kill_pct"] == 100 else pct_text(d["kill_pct"])
         file_note = (
             f" [{d['total']}/{d.get('universe', d['total'])}]"
             if d.get("universe", 0) > d["total"]
@@ -582,17 +605,26 @@ def main():
             f"\n[2/4] Verifying MC/DC on {len(mcdc_targets)} functions ({mcdc_label})..."
         )
         mcdc = _verify_mcdc(mcdc_targets)
-        mcdc_status = "Verified" if mcdc["verified"] else "Partial"
+        mcdc_status = {"verified": "Verified", "partial": "Partial"}.get(
+            mcdc["standing"], mcdc["standing"]
+        )
         mcdc_detail = (
             f"{mcdc['conditions_covered']}/{mcdc['conditions_total']} conditions"
+            + (
+                f", {mcdc['conditions_undetermined']} undetermined (timed out)"
+                if mcdc["conditions_undetermined"]
+                else ""
+            )
         )
         print(f"  MC/DC: {mcdc_status} ({mcdc_detail})")
     else:
         print(
             "\n[2/4] MC/DC verification — skipped (CI only, set WESKER_MCDC=1 to run locally)"
         )
+        # Not run is not verified (B-classes): the placeholder said `verified: True` here.
         mcdc = {
-            "verified": True,
+            "verified": False,
+            "standing": "skipped",
             "functions_checked": 0,
             "functions_verified": 0,
             "conditions_covered": 0,
@@ -619,7 +651,9 @@ def main():
     metrics = {
         "MUTATION_KILLED": mutation["total_killed"],
         "MUTATION_TOTAL": mutation["total_mutants"],
+        # PROVEN equivalents (bytecode identity), and the unproven candidates apart (B-classes).
         "MUTATION_EQUIVALENT": mutation.get("total_equivalent", 0),
+        "MUTATION_CANDIDATE_EQUIVALENT": mutation.get("total_candidate_equivalent", 0),
         "MUTATION_UNIVERSE": mutation.get("total_universe", 0),
         "MUTATION_KILL_PCT": mutation["kill_pct"],
         "MUTATION_PASSES": mutation.get("passes", 1),
@@ -636,7 +670,7 @@ def main():
         # fraction of the behavioral-dimension space, not a sampling estimate.
         "DOF_TOTAL": mutation.get("total_dof", 0),
         "DOF_COVERED": mutation.get("total_dof_covered", 0),
-        "DOF_PCT": mutation.get("dof_pct", 0),
+        "DOF_PCT": mutation["dof_pct"],
         "MEAN_SIGMA": mean_sigma,
         "TEST_COUNT": test_count,
         "SOURCE_LOC": source_loc,
@@ -649,10 +683,7 @@ def main():
     }
 
     print(f"\n{'=' * 60}")
-    print(
-        f"Mutation: {mutation['total_killed']}/{mutation['total_mutants']} "
-        f"({mutation['kill_pct']}%){equiv_note}{coverage_note}"
-    )
+    print(f"Mutation: {rate_line}{coverage_note}")
     print(describe_harness(mutation))
     print(f"MC/DC: {mcdc_status} — {mcdc_detail}")
     print(f"Mean sigma: {mean_sigma} across {func_count} functions")

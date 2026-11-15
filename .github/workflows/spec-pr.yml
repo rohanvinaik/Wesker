@@ -77,7 +77,8 @@ jobs:
         with:
           label: "Specification (diff)"
           label-color: "333"
-          status: "${{ steps.spec.outputs.spec-pct }}% of ${{ steps.spec.outputs.dimensions-total }} dimensions"
+          # `none_scored` (no dimension measured) is a standing, never a number: no "%" after it.
+          status: ${{ steps.spec.outputs.spec-pct == 'none_scored' && 'none_scored' || format('{0}% of {1} dimensions', steps.spec.outputs.spec-pct, steps.spec.outputs.dimensions-total) }}
           color: ${{ steps.spec.outputs.spec-pct == '100' && '2ea043' || (steps.spec.outputs.spec-pct >= 80 && 'd29922' || '9f9f9f') }}
           path: ".github/badges/specification-diff.svg"
 

@@ -70,7 +70,10 @@ from Wesker.policy import (
 # Wesker #29: the same policy-9 universe; the memory_cut clause now covers an in-process run, whose
 # mutant is capped by the growth the run's memory budget allows (counts verified unchanged:
 # GOLDEN_FINGERPRINT holds). 9.5d2c6bafc8ae -> 9.a5aeead0de4f.
-GOLDEN_POLICY_ID = "9.a5aeead0de4f"
+# Policy 10 (W#53): SWAP no longer transposes two identical argument expressions; the corpus gained
+# fp_swap_identical. B-classes' observation texts ride the same id (each equivalence carries its
+# warrant; a crash kill never ends a value search). 9.a5aeead0de4f -> 10.d7705603e06e.
+GOLDEN_POLICY_ID = "10.d7705603e06e"
 
 # The same fact, readable: the engine's target counts over the fingerprint
 # corpus. A failure here names the category and function that moved.
@@ -109,6 +112,9 @@ GOLDEN_FINGERPRINT = {
     "fp_str_arith": {"ARITHMETIC": 3, "STATE": 1, "SWAP": 1, "VALUE": 9},
     "fp_state_spellings": {"ARITHMETIC": 1, "STATE": 5, "STMT": 4},
     "fp_return_none": {"BOUNDARY": 3, "STATE": 1},
+    # Policy 10's witness (W#53): `g(False, False, x)` asks (1, 2) and (0, 2) and its unwrap; the
+    # transposition of the two identical `False`s is not a question.
+    "fp_swap_identical": {"STATE": 1, "SWAP": 3, "VALUE": 2},
 }
 
 
@@ -127,7 +133,8 @@ GOLDEN_FINGERPRINT = {
 # both ids: two-sign 9+neg.89326e7f549c -> 9+neg.1a13fddd1d5f. W#27's liveness-bound clause then
 # moved both again: two-sign 9+neg.1a13fddd1d5f -> 9+neg.de8c78c57407. W#45's memory_cut clause moved
 # both once more: two-sign 9+neg.de8c78c57407 -> 9+neg.fec711a421e9. W#29's in-process memory_cut
-# clause moved both again: two-sign 9+neg.fec711a421e9 -> 9+neg.6035bc2f613d.
+# clause moved both again: two-sign 9+neg.fec711a421e9 -> 9+neg.6035bc2f613d. Policy 10 (W#53 and
+# B-classes' observation texts) moved both: two-sign 9+neg.6035bc2f613d -> 10+neg.34ca44fef3b9.
 GOLDEN_TWO_SIGN_OUTPUT = {
     "fp_annotations": 4,
     "fp_value": 3,
@@ -144,6 +151,7 @@ GOLDEN_TWO_SIGN_OUTPUT = {
     "fp_state_spellings": 1,
     # `return None` -> const, identity; `return x` -> none, const (identity is a no-op); + stale.
     "fp_return_none": 5,
+    "fp_swap_identical": 4,
 }
 
 

@@ -59,7 +59,7 @@ inputs:
 
 outputs:
   spec-pct:
-    description: "Specification completeness: % of behavioral dimensions pinned by a test. THE number."
+    description: "Specification completeness: % of behavioral dimensions pinned by a test. THE number. `none_scored` (never 0 or 100) when there is no dimension to measure."
     value: ${{ steps.run.outputs.spec-pct }}
   dimensions-total:
     description: "Behavioral dimensions in the code (denominator; a property of the source)"
@@ -71,10 +71,10 @@ outputs:
     description: "Dimensions no test pins — the work queue"
     value: ${{ steps.run.outputs.dimensions-unspecified }}
   dof-pct:
-    description: "% of dimensions the greedy selection reached (a property of the ENGINE, ~100% by design)"
+    description: "% of dimensions the greedy selection reached (a property of the ENGINE, ~100% by design); `none_scored` when there is none"
     value: ${{ steps.run.outputs.dof-pct }}
   kill-pct:
-    description: "Classic mutation score. Denominator varies with budget — not comparable across repos."
+    description: "Classic mutation score: kills of any kind over the scored mutants less the PROVEN equivalents (candidates stay in it). Denominator varies with budget — not comparable across repos. `none_scored` when the denominator is empty."
     value: ${{ steps.run.outputs.kill-pct }}
   total-mutants:
     description: "Mutants evaluated"

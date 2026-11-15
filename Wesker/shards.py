@@ -384,6 +384,7 @@ def merge_reports(reports: list[dict]) -> dict:
     renderers consume the same per-function facts they consume on a single run.
     """
     from Wesker.ci import _harness_totals, memory_rollup_standing
+    from Wesker.rates import kill_rate, rate_pct
 
     def cat(key: str) -> list:
         return [x for r in reports for x in (r.get(key) or [])]
@@ -407,15 +408,23 @@ def merge_reports(reports: list[dict]) -> dict:
                     "killed": 0,
                     "survived": 0,
                     "equivalent": 0,
+                    "candidate_equivalent": 0,
                 },
             )
-            for field in ("total", "killed", "survived", "equivalent"):
+            for field in (
+                "total",
+                "killed",
+                "survived",
+                "equivalent",
+                "candidate_equivalent",
+            ):
                 agg[field] += c.get(field, 0)
     per_file: dict[str, dict] = {}
     for r in reports:
         per_file.update(r.get("per_file") or {})
     killed = _dict_sum(reports, "total_killed")
     mutants = _dict_sum(reports, "total_mutants")
+    # PROVEN equivalents (B-classes), the one count `kill_pct` excludes; candidates apart.
     equivalent = _dict_sum(reports, "total_equivalent")
     dof = _dict_sum(reports, "total_dof")
     modes = {str(r.get("execution_mode", "unknown")) for r in reports}
@@ -425,13 +434,15 @@ def merge_reports(reports: list[dict]) -> dict:
         "total_killed": killed,
         "total_mutants": mutants,
         "total_equivalent": equivalent,
+        "total_candidate_equivalent": _dict_sum(reports, "total_candidate_equivalent"),
         "total_universe": _dict_sum(reports, "total_universe"),
         "total_dof": dof,
         "total_dof_covered": _dict_sum(reports, "total_dof_covered"),
-        "dof_pct": round(100 * _dict_sum(reports, "total_dof_covered") / max(dof, 1)),
+        # The rollup's derivations (`rates`), so an empty denominator is `none_scored` here too.
+        "dof_pct": rate_pct(_dict_sum(reports, "total_dof_covered"), dof),
         "total_dof_pinned": _dict_sum(reports, "total_dof_pinned"),
-        "spec_pct": round(100 * _dict_sum(reports, "total_dof_pinned") / max(dof, 1)),
-        "kill_pct": round(100 * killed / max(mutants - equivalent, 1)),
+        "spec_pct": rate_pct(_dict_sum(reports, "total_dof_pinned"), dof),
+        "kill_pct": kill_rate(killed, mutants, equivalent),
         "total_functions": _dict_sum(reports, "total_functions"),
         "total_truncated": len(truncated),
         "truncated_functions": truncated,

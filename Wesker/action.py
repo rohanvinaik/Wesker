@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import IO
 
+from Wesker.rates import NONE_SCORED, pct_text, record_survivor_class
 from Wesker.shards import completeness_code, shard_setting
 
 _DETECTIVE_PKG = "detective-spec"
@@ -242,17 +243,27 @@ def _summary_markdown(report: dict, scope_note: str) -> str:
     """
     from Wesker.ci import describe_harness, describe_memory
 
-    spec = report.get("spec_pct", 0)
+    spec = report.get("spec_pct", NONE_SCORED)
     pinned = report.get("total_dof_pinned", 0)
     dof = report.get("total_dof", 0)
     mutants = report.get("total_mutants", 0)
     per_dim = round(mutants / dof, 2) if dof else 0
-    survivors = report.get("survivors") or []
+    # Each record by its class (B-classes): the survivors and candidates no test distinguishes, and
+    # apart from them the crash kills, which a test DID distinguish, by crashing, without pinning the
+    # value. A proven equivalent is no obligation and is not listed.
+    records = report.get("survivors") or []
+    survivors = [s for s in records if record_survivor_class(s) in _SURVIVOR_CLASSES]
+    crashes = [s for s in records if record_survivor_class(s) == "crash_class"]
+    headline = (
+        f"### {NONE_SCORED}  —  no behavioral dimension was measured"
+        if spec == NONE_SCORED
+        else f"### {spec}%  —  {pinned} of {dof} behavioral dimensions pinned by tests"
+    )
 
     lines = [
         "## Specification completeness",
         "",
-        f"### {spec}%  —  {pinned} of {dof} behavioral dimensions pinned by tests",
+        headline,
         "",
         scope_note,
         "",
@@ -280,11 +291,11 @@ def _summary_markdown(report: dict, scope_note: str) -> str:
         (
             f"This denominator ({dof}) is derived from the AST. It is a property of the code: the "
             "same on any machine, at any budget, today and tomorrow. That is what makes "
-            f"{spec}% mean something to someone who has never seen this repo."
+            f"{pct_text(spec)} mean something to someone who has never seen this repo."
         ),
         "",
         (
-            f"Selection reached {report.get('dof_pct', 0)}% of those dimensions using "
+            f"Selection reached {pct_text(report.get('dof_pct', NONE_SCORED))} of those dimensions using "
             f"{mutants} mutants — {per_dim} per dimension. Because every mutant's cover set is a "
             "singleton, greedy selection here is not merely within the usual `1 - 1/e` bound for "
             "submodular covers — it is *exactly* optimal at `min(m, D)`. That is machine-checked "
@@ -309,19 +320,24 @@ def _summary_markdown(report: dict, scope_note: str) -> str:
             "| Location | Dimension | No test distinguishes |",
             "|---|---|---|",
         ]
-        for s in survivors[:25]:
-            path = str(s.get("function_key", "")).split("::", 1)[0]
-            line = s.get("mutated_line") or ""
-            change = (s.get("change") or s.get("mutant") or "").replace("|", "\\|")
-            lines.append(
-                f"| `{path}:{line}` | `{s.get('dimension', '')}` | `{change}` |"
-            )
-        if len(survivors) > 25:
-            # Never truncate silently: a capped list that does not say it is capped reads as
-            # the complete set.
-            lines.append(
-                f"| … | | *{len(survivors) - 25} more — see the SARIF report* |"
-            )
+        lines += _obligation_rows(survivors)
+    if crashes:
+        lines += [
+            f"### {len(crashes)} "
+            + ("dimension" if len(crashes) == 1 else "dimensions")
+            + " only a crash distinguishes",
+            "",
+            (
+                "A test crashed under each change below, so the run differed, but no test checks "
+                "the value the code returns: the behavior is unspecified. Write a test that checks "
+                "the value under the change and it is discharged."
+            ),
+            "",
+            "| Location | Dimension | Only a crash distinguishes |",
+            "|---|---|---|",
+        ]
+        lines += _obligation_rows(crashes)
+    if survivors or crashes:
         lines += [
             "",
             "**Detective can write the tests that pin these:**",
@@ -336,7 +352,9 @@ def _summary_markdown(report: dict, scope_note: str) -> str:
             ),
             "",
         ]
-    else:
+    elif spec != NONE_SCORED and dof > 0 and pinned == dof:
+        # Said only of a MEASURED full pin (B-classes): "0% — 0 of 0" stood beside this line when
+        # the survivor list was merely empty.
         lines += [
             "### Every behavioral dimension is pinned",
             "",
@@ -344,6 +362,32 @@ def _summary_markdown(report: dict, scope_note: str) -> str:
             "",
         ]
     return "\n".join(lines)
+
+
+# The classes listed as "no test distinguishes": every test still passed under each of them.
+_SURVIVOR_CLASSES = ("survived", "candidate_equivalent")
+
+
+def _obligation_rows(records: list[dict]) -> list[str]:
+    """The table rows for ``records``, capped at 25 and saying so."""
+    rows = []
+    for s in records[:25]:
+        path = str(s.get("function_key", "")).split("::", 1)[0]
+        line = s.get("mutated_line") or ""
+        change = (s.get("change") or s.get("mutant") or "").replace("|", "\\|")
+        note = (
+            " (candidate-equivalent — UNPROVEN)"
+            if record_survivor_class(s) == "candidate_equivalent"
+            else ""
+        )
+        rows.append(
+            f"| `{path}:{line}` | `{s.get('dimension', '')}` | `{change}`{note} |"
+        )
+    if len(records) > 25:
+        # Never truncate silently: a capped list that does not say it is capped reads as
+        # the complete set.
+        rows.append(f"| … | | *{len(records) - 25} more — see the SARIF report* |")
+    return rows
 
 
 def _write_github_file(env_var: str, content: str) -> None:
@@ -357,17 +401,23 @@ def _write_github_file(env_var: str, content: str) -> None:
 def _write_outputs(report: dict) -> None:
     """GITHUB_OUTPUT for downstream steps (badges, gates, custom reporting)."""
     outputs = {
-        "spec-pct": report.get("spec_pct", 0),
+        # A rate with no denominator is written as `none_scored`, never 0 (B-classes).
+        "spec-pct": report.get("spec_pct", NONE_SCORED),
         "dimensions-total": report.get("total_dof", 0),
         "dimensions-pinned": report.get("total_dof_pinned", 0),
         "dimensions-unspecified": report.get("total_dof", 0)
         - report.get("total_dof_pinned", 0),
-        "dof-pct": report.get("dof_pct", 0),
-        "kill-pct": report.get("kill_pct", 0),
+        "dof-pct": report.get("dof_pct", NONE_SCORED),
+        "kill-pct": report.get("kill_pct", NONE_SCORED),
         "total-mutants": report.get("total_mutants", 0),
         "harness-mutants": report.get("total_harness_mutants", 0),
         "execution-mode": report.get("execution_mode", "unknown"),
-        "survivors": len(report.get("survivors") or []),
+        # The obligations a reader can act on: a proven equivalent is not one (B-classes).
+        "survivors": sum(
+            1
+            for s in report.get("survivors") or []
+            if record_survivor_class(s) != "proven_equivalent"
+        ),
     }
     for key, value in outputs.items():
         _write_github_file("GITHUB_OUTPUT", f"{key}={value}")
@@ -384,13 +434,31 @@ def _annotate(report: dict) -> None:
     if report.get("total_harness_mutants"):
         # W#54: the ratio the survivors below belong to leaves these mutants out; say so with them.
         print(f"::notice::{describe_harness(report).splitlines()[0]}")
-    for s in (report.get("survivors") or [])[:50]:
+    # Worded by class (B-classes): a crash kill is "only a crash distinguishes", a candidate says it is
+    # one, and a proven equivalent is no obligation and is not annotated.
+    shown = [
+        s
+        for s in report.get("survivors") or []
+        if record_survivor_class(s) != "proven_equivalent"
+    ]
+    for s in shown[:50]:
         path = str(s.get("function_key", "")).split("::", 1)[0]
         line = s.get("mutated_line")
         change = s.get("change") or s.get("mutant") or ""
         dim = s.get("dimension", "")
         loc = f"file={path}" + (f",line={line}" if line else "")
-        msg = f"Unspecified dimension `{dim}` — no test distinguishes: {change}"
+        cls = record_survivor_class(s)
+        if cls == "crash_class":
+            msg = (
+                f"Unspecified dimension `{dim}` — only a crash distinguishes: {change}"
+            )
+        elif cls == "candidate_equivalent":
+            msg = (
+                f"Unspecified dimension `{dim}` — no test distinguishes "
+                f"(candidate-equivalent — UNPROVEN): {change}"
+            )
+        else:
+            msg = f"Unspecified dimension `{dim}` — no test distinguishes: {change}"
         print(f"::warning {loc}::{msg}")
     # W#52: a run whose progress lines could not all be written says so here, with the report's other
     # annotations, after the streams have been re-entered.
@@ -1053,16 +1121,17 @@ def _conclude(report: dict, scope_note: str, threshold: int) -> int:
     _write_outputs(report)
     _write_github_file("GITHUB_STEP_SUMMARY", _summary_markdown(report, scope_note))
 
-    spec = report.get("spec_pct", 0)
+    spec = report.get("spec_pct", NONE_SCORED)
     print(
         f"\n{'=' * 60}\n"
-        f"Specification completeness: {spec}% "
+        f"Specification completeness: {pct_text(spec)} "
         f"({report.get('total_dof_pinned', 0)}/{report.get('total_dof', 0)} dimensions)\n"
         f"{'=' * 60}"
     )
-    if threshold and spec < threshold:
+    # `none_scored` meets no threshold: nothing was measured, so the gate's claim cannot be made.
+    if threshold and (spec == NONE_SCORED or spec < threshold):
         print(
-            f"\n::error::Specification completeness {spec}% is below the "
+            f"\n::error::Specification completeness {pct_text(spec)} is below the "
             f"{threshold}% threshold",
             file=sys.stderr,
         )

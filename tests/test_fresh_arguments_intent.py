@@ -322,10 +322,12 @@ def revision_profile(request, tmp_path_factory):
     return _profile(tmp, _REVISION, _REVISION_TESTS, "revision", request.param)
 
 
-def test_the_mutant_identical_to_the_original_is_never_killed(revision_profile):
+def test_the_mutant_identical_to_the_original_is_never_generated(revision_profile):
+    # W#53 (B-classes): SWAP no longer transposes `max(2, 2)`'s two identical arguments, so the
+    # mutant identical to the original (empty change) that this fixture used to carry is not
+    # generated at all, rather than generated and never killed.
     identical = [r for r in revision_profile["rows"].values() if r["change"] == ""]
-    assert identical, "the fixture must still generate the identical SWAP mutant (#53)"
-    assert all(r["status"] != "killed" for r in identical), identical
+    assert identical == []
 
 
 def test_the_sites_no_test_can_kill_survive(revision_profile):
@@ -393,8 +395,9 @@ def test_the_order_the_writer_runs_in_does_not_change_any_verdict(tmp_path, mode
     assert common == {c: _verdicts(second)[c] for c in common}
     writer = "new = copy.deepcopy(written) → new = written"
     assert _verdicts(second)[writer] == ["survivor"]
+    # W#53 (B-classes): the identical SWAP mutant is not generated, in either layout.
     identical = [r for r in second["rows"].values() if r["change"] == ""]
-    assert all(r["status"] != "killed" for r in identical)
+    assert identical == []
 
 
 # ── test arguments with no parameters at all ────────────────────────────────────────────────────
@@ -482,7 +485,8 @@ def test_a_mutant_that_corrupts_a_module_global_never_manufactures_a_kill(
                 v.startswith("unscored") for v in verdicts
             ), (change, verdicts)
     identical = [r for r in profile["rows"].values() if r["change"] == ""]
-    assert all(r["status"] != "killed" for r in identical), identical
+    # W#53 (B-classes): an identical transposition is not generated.
+    assert identical == [], identical
 
     # The writer's own run is named, not scored: its later tests fail identically on the original.
     writer = [
@@ -544,7 +548,8 @@ def test_an_uncopyable_parametrize_value_is_named_and_a_writer_still_cannot_forg
         for entry in profile["shared"]
     ), profile["shared"]
     identical = [r for r in profile["rows"].values() if r["change"] == ""]
-    assert all(r["status"] != "killed" for r in identical), identical
+    # W#53 (B-classes): an identical transposition is not generated.
+    assert identical == [], identical
     # `out = box.items` writes into the shared Box; the sites no test can kill stay unkilled.
     for row in profile["rows"].values():
         if "max(1, 1)" in row["change"] and row["status"] == "killed":
@@ -675,5 +680,6 @@ def test_an_ordinary_parameter_is_still_copied_and_the_55_results_are_unchanged(
     table = _verdicts(profile)
     assert table["tag = max(2, 2) → tag = 2"] == ["survivor"]
     assert table["new = copy.deepcopy(written) → new = written"] == ["survivor"]
+    # W#53 (B-classes): the identical SWAP mutant is not generated.
     identical = [r for r in profile["rows"].values() if r["change"] == ""]
-    assert identical and all(r["status"] != "killed" for r in identical)
+    assert identical == []

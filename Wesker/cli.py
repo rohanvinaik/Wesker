@@ -15,6 +15,8 @@ import json
 import sys
 from pathlib import Path
 
+from Wesker.rates import kill_rate_text, pct_text
+
 
 def _discover_python_files(paths: list[str]) -> list[str]:
     """Expand directories into .py files, pass files through."""
@@ -218,8 +220,15 @@ def main(argv: list[str] | None = None) -> int:
             if warnings:
                 print(warnings, file=sys.stderr)
             print(f"\n{'─' * 50}")
+            # The fraction beside the rate is the one it was computed from (B-classes): the scored
+            # mutants less the PROVEN equivalents, with any candidate exclusion named "modulo".
             print(
-                f"Kill rate: {result['kill_pct']}% ({result['total_killed']}/{result['total_mutants']})"
+                kill_rate_text(
+                    result["total_killed"],
+                    result["total_mutants"],
+                    result.get("total_equivalent", 0),
+                    result.get("total_candidate_equivalent", 0),
+                )
             )
             # Mutants the harness kept out of the ratio above, beside it (W#54).
             print(describe_harness(result))
@@ -229,13 +238,19 @@ def main(argv: list[str] | None = None) -> int:
             # exactly, so this is measured coverage, not an estimate.
             if result.get("total_dof"):
                 print(
-                    f"DOF coverage: {result['dof_pct']}% "
+                    f"DOF coverage: {pct_text(result['dof_pct'])} "
                     f"({result['total_dof_covered']}/{result['total_dof']} dimensions) "
                     f"via {result['total_mutants']}/{result['total_universe']} mutants"
                 )
             print(f"Functions: {result['total_functions']}")
             if result.get("total_equivalent"):
-                print(f"Equivalent: {result['total_equivalent']}")
+                print(
+                    f"Proven equivalent: {result['total_equivalent']} (bytecode identity)"
+                )
+            if result.get("total_candidate_equivalent"):
+                print(
+                    f"Candidate-equivalent — UNPROVEN: {result['total_candidate_equivalent']}"
+                )
             print(f"Elapsed: {result['elapsed_ms']}ms")
             if mcdc_result:
                 status = "PASS" if mcdc_result["verified"] else "FAIL"
@@ -253,11 +268,13 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001, S110
             pass
 
-    # Threshold gate
-    if args.threshold and result["kill_pct"] < args.threshold:
+    # Threshold gate. `none_scored` meets no threshold: nothing was measured, so the claim the
+    # gate asks for ("at least N% killed") cannot be made, and it fails named rather than passing.
+    kill_pct = result["kill_pct"]
+    if args.threshold and (isinstance(kill_pct, str) or kill_pct < args.threshold):
         if not args.json_output:
             print(
-                f"\nFAIL: kill rate {result['kill_pct']}% < threshold {args.threshold}%",
+                f"\nFAIL: kill rate {pct_text(kill_pct)} < threshold {args.threshold}%",
                 file=sys.stderr,
             )
         return 1

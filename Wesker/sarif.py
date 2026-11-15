@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from Wesker.rates import record_survivor_class
+
 SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 SARIF_VERSION = "2.1.0"
 INFORMATION_URI = "https://github.com/rohanvinaik/Wesker"
@@ -47,6 +49,37 @@ _GENERIC_HELP = "A mutation in this category goes unnoticed by every test."
 def rule_id(category: str) -> str:
     """Stable SARIF rule id for a mutation category."""
     return f"wesker/{category.lower()}" if category else "wesker/unspecified"
+
+
+# A crash kill gets its own rule (B-classes): every category rule above says no test noticed the
+# change, which is false of a mutant a test crashed on. The run differed; the value is what no test pins.
+CRASH_RULE_ID = "wesker/crash"
+_CRASH_HELP = (
+    "A test crashed under this change, so the run differed, but no test checks the value the code "
+    "returns: the behavior is unspecified."
+)
+
+
+def _crash_rule() -> dict[str, Any]:
+    return {
+        "id": CRASH_RULE_ID,
+        "name": "CrashOnlyBehavior",
+        "shortDescription": {"text": "Only a crash distinguishes this change"},
+        "fullDescription": {"text": _CRASH_HELP},
+        "help": {
+            "text": _CRASH_HELP,
+            "markdown": (
+                f"**{_CRASH_HELP}**\n\n"
+                "A crash kill shows the run differed, not what the code computed, so this "
+                "behavior is not pinned by the suite. Write a test that checks the value under the "
+                "change and it is discharged.\n\n"
+                "Detective can synthesize that test for you:\n\n"
+                "```\npipx run detective-spec converge <file>::<function>\n```\n"
+            ),
+        },
+        "defaultConfiguration": {"level": "warning"},
+        "properties": {"tags": ["specification", "mutation-testing", "wesker"]},
+    }
 
 
 def _rule(category: str) -> dict[str, Any]:
@@ -81,23 +114,47 @@ def _message(survivor: dict) -> str:
     ("off-by-one comparison"): the first is a fact about this line that can be checked by
     looking at it, the second is a taxonomy. Falls back to the description when the engine
     could not reduce the edit to a single line, and names the dimension either way.
+
+    Worded by the record's class (B-classes): a crash kill is never "no test distinguishes" (a test
+    did, by crashing), and a candidate-equivalent says it is one. A proven equivalent never gets here.
     """
+    cls = record_survivor_class(survivor)
     change = (survivor.get("change") or "").strip()
-    if change:
+    described = str(survivor.get("mutant") or "")
+    # Descriptions arrive as "ARITHMETIC_c537e5ab: replace arithmetic operator" — the id
+    # prefix is bookkeeping and only adds noise in a diff annotation.
+    if ": " in described:
+        described = described.split(": ", 1)[1]
+    if cls == "crash_class":
+        what = f"`{change}`" if change else f"this change ({described})"
+        head = f"Only a crash distinguishes {what} here: no test checks the value it returns"
+    elif change:
         head = f"No test distinguishes `{change}` here"
     else:
-        described = survivor.get("mutant", "")
-        # Descriptions arrive as "ARITHMETIC_c537e5ab: replace arithmetic operator" — the id
-        # prefix is bookkeeping and only adds noise in a diff annotation.
-        if ": " in described:
-            described = described.split(": ", 1)[1]
         head = f"No test notices this change: {described}"
+    if cls == "candidate_equivalent":
+        head += (
+            ", and Wesker's boundary probes found no difference either: a "
+            "candidate-equivalent — UNPROVEN"
+        )
 
     dimension = survivor.get("dimension") or ""
     dim_note = (
         f" The behavioral dimension `{dimension}` is unspecified." if dimension else ""
     )
     return f"{head}.{dim_note}"
+
+
+def published(survivor: dict) -> bool:
+    """Whether a value-survivor record is an obligation SARIF and the Action publish (B-classes).
+
+    A proven equivalent is not: identical code cannot be distinguished, so there is no test to write.
+    """
+    return record_survivor_class(survivor) in (
+        "survived",
+        "candidate_equivalent",
+        "crash_class",
+    )
 
 
 def _location(survivor: dict) -> dict[str, Any]:
@@ -116,8 +173,9 @@ def _location(survivor: dict) -> dict[str, Any]:
 
 def _result(survivor: dict) -> dict[str, Any]:
     category = str(survivor.get("category", ""))
+    crash = record_survivor_class(survivor) == "crash_class"
     result: dict[str, Any] = {
-        "ruleId": rule_id(category),
+        "ruleId": CRASH_RULE_ID if crash else rule_id(category),
         "level": "warning",
         "message": {"text": _message(survivor)},
         "locations": [_location(survivor)],
@@ -139,12 +197,24 @@ def to_sarif(report: dict, *, version: str = "") -> dict[str, Any]:
     empty run rather than failing. An empty run is meaningful: it is how a clean result is
     reported, and code scanning uses it to resolve alerts that no longer apply.
     """
-    survivors = report.get("survivors") or []
-    categories = sorted({str(s.get("category", "")) for s in survivors})
+    # Each record is published by its class (B-classes): a proven equivalent is no obligation and is
+    # left out, and a crash kill goes under its own rule rather than a category's "no test noticed".
+    survivors = [s for s in report.get("survivors") or [] if published(s)]
+    crash = [s for s in survivors if record_survivor_class(s) == "crash_class"]
+    categories = sorted(
+        {
+            str(s.get("category", ""))
+            for s in survivors
+            if record_survivor_class(s) != "crash_class"
+        }
+    )
+    rules = [_rule(c) for c in categories]
+    if crash:
+        rules.append(_crash_rule())
     driver: dict[str, Any] = {
         "name": "Wesker",
         "informationUri": INFORMATION_URI,
-        "rules": [_rule(c) for c in categories],
+        "rules": rules,
     }
     if version:
         driver["version"] = version

@@ -70,10 +70,17 @@ from .memory_guard import reclaim as _reclaim
 from .memory_guard import resolve_budget as _resolve_budget
 from .memory_guard import run_baseline_bytes as _mem_baseline
 from .mu_minus import GENERATOR_MATERIALIZE_CAP, YIELD_MODES, begin_test, form_b
+from .rates import kill_rate, rate_pct, survivor_class
 from .subsumption import distinct_obligations as _distinct_obligations
 from .subsumption import redundancy_groups
 from .swap_plan import SWAP_PAIR_BUDGET, swap_label, swap_plan
-from .tce import WARRANT_BYTECODE, nodes_equivalent
+from .tce import (
+    WARRANT_BOUNDARY_PROBE,
+    WARRANT_BYTECODE,
+    WARRANT_FORM_B_PROBE,
+    equivalence_class,
+    nodes_equivalent,
+)
 from .trace_evidence import TraceEvidence, baseline_outcome, build_trace_ledger
 from .write_authority import (
     WRITE_OUTSIDE_AUTHORITY,
@@ -263,6 +270,12 @@ class MutantResult:
     # two, while bytecode identity means none exists. Sharing one flag would promote
     # `candidate-equivalent — UNPROVEN` to `equivalent` by assertion, which is precisely the
     # move this tool refuses everywhere else.
+    #
+    # B-classes: set on EVERY equivalence (`tce.WARRANT_BYTECODE`, `WARRANT_BOUNDARY_PROBE`,
+    # `WARRANT_FORM_B_PROBE`), serialized on the mutant's record, and read through
+    # `tce.equivalence_class`. `equivalent` here means "an equivalence of either warrant"; every
+    # serialized count and record spells the two classes apart (`CategoryResult.equivalent` is the
+    # proven count, `candidate_equivalent` the candidates).
     equivalence_warrant: str = ""
     # --- a refused nested measurement (#28) ---------------------------------------------------
     # Non-empty when a test this verdict needed could not be measured HERE: the test runs the
@@ -517,7 +530,13 @@ class CategoryResult:
     killed_by_assertion: int = 0
     killed_by_exception: int = 0
     killed_by_crash: int = 0
+    # PROVEN equivalents only (B-classes): survivors whose bytecode is identical to the
+    # original's (`tce.equivalence_class` == "proven_equivalent"). The kill rate excludes these and
+    # nothing else. Both equivalence counts are inside `survived`.
     equivalent: int = 0
+    # Candidate-equivalents (B-classes): survivors a probe found no difference for. Unresolved, so
+    # they stay in the kill rate's denominator, counted as not killed (KNOWABILITY §10).
+    candidate_equivalent: int = 0
     # Mutants whose outcome measured the HARNESS, not the suite (issue #18): never built,
     # never installed at any call site, never entered by the test, or cut mid-measurement.
     # Deliberately OUTSIDE `total`, which is the denominator: a mutant Wesker could not build
@@ -565,7 +584,9 @@ class SamplingResult:
     per_category: list[CategoryResult] = field(default_factory=list)
     budget_exhausted: bool = False
     elapsed_ms: float = 0.0
+    # PROVEN equivalents, and candidates apart (B-classes; see `CategoryResult.equivalent`).
     total_equivalent: int = 0
+    total_candidate_equivalent: int = 0
     universe_size: int = 0
 
     def to_dict(self) -> dict:
@@ -575,12 +596,6 @@ class SamplingResult:
         unscored, unscored_by = merge_unscored(
             [cr.unscored_by for cr in self.per_category]
         )
-        effective_total = self.total_mutants - self.total_equivalent
-        effective_kill_pct = (
-            round(100 * self.total_killed / effective_total)
-            if effective_total > 0
-            else 100
-        )
         return {
             "function_key": self.function_key,
             "categories_tested": self.categories_tested,
@@ -588,11 +603,16 @@ class SamplingResult:
             "total_killed": self.total_killed,
             "total_survived": self.total_survived,
             "total_equivalent": self.total_equivalent,
+            "total_candidate_equivalent": self.total_candidate_equivalent,
             "unscored": unscored,
             "unscored_by": unscored_by,
             "universe_size": self.universe_size,
             "survival_rate": round(self.survival_rate, 3),
-            "effective_kill_pct": effective_kill_pct,
+            # The one derivation (`rates.kill_rate`): only PROVEN equivalents leave the
+            # denominator, and an empty one is `none_scored`, never 100.
+            "effective_kill_pct": kill_rate(
+                self.total_killed, self.total_mutants, self.total_equivalent
+            ),
             "coverage_depth": self.coverage_depth,
             "budget_exhausted": self.budget_exhausted,
             "elapsed_ms": round(self.elapsed_ms, 1),
@@ -603,6 +623,7 @@ class SamplingResult:
                     "killed": cr.killed,
                     "survived": cr.survived,
                     "equivalent": cr.equivalent,
+                    "candidate_equivalent": cr.candidate_equivalent,
                     "unscored": cr.unscored,
                     "survival_rate": round(cr.survival_rate, 3),
                 }
@@ -698,7 +719,10 @@ class ProfilingResult:
     unscored_records: list[dict] = field(default_factory=list)
     budget_exhausted: bool = False
     elapsed_ms: float = 0.0
+    # PROVEN equivalents only (B-classes): the one count the kill rate's denominator excludes.
+    # The candidates, a probe's or Form B's, are counted apart and stay in the denominator.
     total_equivalent: int = 0
+    total_candidate_equivalent: int = 0
     universe_size: int = 0
     # Tests whose TRACED baseline pass hit `trace_budget_s` and was CUT. Their line coverage is
     # under-counted, so this travels WITH the result: an unreported cut is indistinguishable from
@@ -820,7 +844,11 @@ class ProfilingResult:
 
     @property
     def value_killed(self) -> int:
-        """Mutants whose return value is pinned — assertion kills only."""
+        """Mutants whose return value is pinned: assertion and exception kills, never a crash.
+
+        One derivation (`CategoryResult.value_killed`), summed. Not `kill_pct`'s numerator, which
+        counts crash kills too, and not `dof_pinned`, which counts dimensions an assertion pinned.
+        """
         return sum(cr.value_killed for cr in self.per_category)
 
     @property
@@ -839,6 +867,12 @@ class ProfilingResult:
         behavior nobody pinned — a SARIF result or an editor annotation rather than a count.
         Without them a crash-kill survivor arrives as `line None` with a blank dimension: a
         warning that cannot be located, attached to a file, which is worse than silence.
+
+        Every record carries its KNOWABILITY §10 class as ``survivor_class`` (B-classes,
+        `rates.survivor_class`): ``survived``, ``candidate_equivalent``, ``proven_equivalent`` or
+        ``crash_class``. Nothing is dropped, so a partition summed over these records still
+        reconciles with ``total_mutants``; a renderer filters by the class instead, so a crash kill
+        or a proven equivalent is never published as "no test distinguishes".
         """
         crash_survivors = [
             {
@@ -855,7 +889,17 @@ class ProfilingResult:
             for r in self.killed_records
             if r.get("killed_by") not in ("assertion", "exception")
         ]
-        return list(self.survivor_records) + crash_survivors
+        return [
+            {
+                **r,
+                "survivor_class": survivor_class(
+                    str(r.get("killed_by") or ""),
+                    str(r.get("equivalence_warrant") or ""),
+                    bool(r.get("equivalent")),
+                ),
+            }
+            for r in (*self.survivor_records, *crash_survivors)
+        ]
 
     @property
     def observed_union(self) -> set[int]:
@@ -899,19 +943,17 @@ class ProfilingResult:
         unscored, unscored_by = merge_unscored(
             [cr.unscored_by for cr in self.per_category]
         )
-        effective_total = self.total_mutants - self.total_equivalent
-        effective_kill_pct = (
-            round(100 * self.total_killed / effective_total)
-            if effective_total > 0
-            else 100
-        )
         d = {
             "function_key": self.function_key,
             "categories_tested": self.categories_tested,
             "total_mutants": self.total_mutants,
             "total_killed": self.total_killed,
             "total_survived": self.total_survived,
+            # KNOWABILITY §10's two equivalence classes, apart (B-classes): `total_equivalent` is
+            # the PROVEN count (bytecode identity), the only one the kill rate excludes, and
+            # `total_candidate_equivalent` the probe agreements, which stay in its denominator.
             "total_equivalent": self.total_equivalent,
+            "total_candidate_equivalent": self.total_candidate_equivalent,
             # `universe_size` counts every mutant the AST admits; `total_mutants` counts only
             # those actually MEASURED against the suite. `unscored` is the difference this run
             # is responsible for, and names why each one was not measurable.
@@ -920,22 +962,19 @@ class ProfilingResult:
             "universe_size": self.universe_size,
             "dof_total": self.dof_total,
             "dof_covered": self.dof_covered,
-            "dof_pct": (
-                round(100 * self.dof_covered / self.dof_total)
-                if self.dof_total > 0
-                else 100
-            ),
+            "dof_pct": rate_pct(self.dof_covered, self.dof_total),
             "dof_pinned": self.dof_pinned,
             # Specification completeness: the fraction of this function's behavioral
-            # dimensions that some test pins. 0 dimensions = nothing to specify = complete,
-            # which is why the empty case is 100 rather than a division error.
-            "spec_pct": (
-                round(100 * self.dof_pinned / self.dof_total)
-                if self.dof_total > 0
-                else 100
-            ),
+            # dimensions an ASSERTION kill pins. 0 dimensions is nothing measured, so the empty
+            # case is the named standing `none_scored` (B-classes), never 100 and never a
+            # division error.
+            "spec_pct": rate_pct(self.dof_pinned, self.dof_total),
             "survival_rate": round(self.survival_rate, 3),
-            "effective_kill_pct": effective_kill_pct,
+            # Kills of any kind over the scored mutants less the PROVEN equivalents, by the one
+            # derivation the rollup and the merge also call (`rates.kill_rate`).
+            "effective_kill_pct": kill_rate(
+                self.total_killed, self.total_mutants, self.total_equivalent
+            ),
             # W#25 presentation: the count of ACTUALLY-DISTINCT obligations (redundant killed mutants
             # collapsed, each survivor its own). A reporting view over the SAME full universe —
             # `total_mutants`/`universe_size`/`COMPLETE` are unchanged; this never shrinks them.
@@ -957,6 +996,7 @@ class ProfilingResult:
                     "killed": cr.killed,
                     "survived": cr.survived,
                     "equivalent": cr.equivalent,
+                    "candidate_equivalent": cr.candidate_equivalent,
                     "unscored": cr.unscored,
                     "killed_by_assertion": cr.killed_by_assertion,
                     "killed_by_crash": cr.killed_by_crash,
@@ -1496,6 +1536,18 @@ def _stmt_call_ids(root: ast.AST) -> set[int]:
     }
 
 
+def _swap_arg_keys(node: ast.Call) -> list[str] | None:
+    """Each positional argument of ``node`` as ``ast.dump`` spells it (W#53): position-free, so two
+    identical expressions on different columns compare equal and their transposition is not asked.
+
+    None below two arguments, where there is no pair to compare: `_alternatives` runs on every call
+    site of every mutant's generation, and dumping arguments no pair can use was measurable there.
+    """
+    if len(node.args) < 2:
+        return None
+    return [ast.dump(arg) for arg in node.args]
+
+
 class _SwapMutator(_BaseMutator):
     """Call-shape mutations: transpose adjacent arguments, or unwrap the call.
 
@@ -1602,7 +1654,9 @@ class _SwapMutator(_BaseMutator):
         its position in the sequence, so per-site prefixes do not shift under the new questions.
         """
         name = _callee_name(node)
-        asked, _withheld = swap_plan(len(node.args), SWAP_PAIR_BUDGET)
+        asked, _withheld = swap_plan(
+            len(node.args), SWAP_PAIR_BUDGET, _swap_arg_keys(node)
+        )
         alts: list[tuple[Any, str]] = []
         for i, j in asked:
             if j == i + 1:
@@ -1630,7 +1684,7 @@ class _SwapMutator(_BaseMutator):
         universe with nothing saying a question had been withheld, which is precisely the "absence
         of evidence read as evidence of absence" this project refuses.
         """
-        return swap_plan(len(node.args), SWAP_PAIR_BUDGET)[1]
+        return swap_plan(len(node.args), SWAP_PAIR_BUDGET, _swap_arg_keys(node))[1]
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
         if self.applied:
@@ -7388,6 +7442,46 @@ def stronger_kill_reason(held: str | None, new: str) -> str:
     return held if order[held] <= order[new] else new
 
 
+def value_search_standing(killed_by: str | None) -> str:
+    """Whether one mutant's search for a VALUE killer is over (B-classes, ruling 7, pure — pinned).
+
+    A crash kill shows the run differed, not what the mutant computes, so it never ends the search.
+    It did: a crash-killed seed mutant never entered the widen, and a crash kill in the widen pruned
+    the mutant, so a test that pinned its value never ran against it. P0 grounding measured a STATE
+    mutant whose kill kind flipped crash <-> assertion with test order.
+
+      "settled"  an assertion or exception kill: a test stated the value, and no later test can do more
+      "open"     any other kill (a crash): recorded, and every remaining and widened test still runs
+      "no_kill"  not a kill: the mutant's obligation is its survivor or refusal state's, not this one's
+    """
+    if killed_by in ("assertion", "exception"):
+        return "settled"
+    if killed_by in _KILL_REASONS:
+        return "open"
+    return "no_kill"
+
+
+def _ran_test_ids(scoped: list[Callable[..., None]], result: MutantResult) -> set[str]:
+    """The ids of the tests that STARTED against ``result``'s mutant (ruling 7's search record).
+
+    ``tests_run`` is a prefix count of ``scoped`` (#18); an allowance that ended the scan early leaves
+    the rest unrun, so they stay open to the widen rather than being recorded as searched. -1 (not
+    recorded, the isolated path) reads as the whole scope.
+    """
+    from Wesker.ci import callable_test_id
+
+    ran = scoped[: result.tests_run] if result.tests_run >= 0 else scoped
+    return {callable_test_id(t) for t in ran}
+
+
+def _upgrade_killed_record(records: list[dict], mutant_id: str, result: Any) -> None:
+    """Re-credit a crash-killed mutant's record to the value kill a later test made (ruling 7)."""
+    for record in records:
+        if record.get("mutant_id") == mutant_id:
+            record["killed_by"] = result.killed_by
+            record["test"] = result.test_name
+
+
 def killer_scan_standing(tests_total: int, tests_scanned: int, unresolved: int) -> str:
     """What one mutant's full-matrix scan covered (Detective #145, pure — pinned).
 
@@ -9920,6 +10014,9 @@ def run_function_profiling(
     unscored_records: list[dict] = []
     # The Mutant objects of survivors, for the target-first widen pass to re-evaluate against unknowns.
     _survivor_mutants: dict[str, Mutant] = {}
+    # Crash-killed mutants whose search for a VALUE killer is still open (B-classes, ruling 7), each
+    # with the test ids already run against it: the widen runs only the tests it adds.
+    _crash_open: dict[str, tuple[Mutant, set[str]]] = {}
     # The open obligations among them that are currently REFUSED (#28): accounted unscored under
     # this disposition, but re-evaluated by the widen like a survivor, since an unknown may kill them.
     _refused_open: dict[str, str] = {}
@@ -10162,6 +10259,13 @@ def run_function_profiling(
                         "elapsed_ms": round(result.elapsed_ms, 1),
                     }
                 )
+                if value_search_standing(result.killed_by) == "open":
+                    # A crash kill never ends the value search (B-classes, ruling 7): the widen
+                    # still runs every test it adds against this mutant.
+                    _crash_open[mutant.mutant_id] = (
+                        mutant,
+                        _ran_test_ids(_scoped, result),
+                    )
             else:
                 cr.total += 1
                 cr.survived += 1
@@ -10219,6 +10323,8 @@ def run_function_profiling(
         scope_tests and exec_lines and not set(exec_lines).issubset(_covered_lines)
     )
     _widen_holder = _SESSION_BASELINE.get()
+    from Wesker.ci import callable_test_id
+
     # ── ITEM-INCREMENTAL WIDEN (target-first / #15 C) ───────────────────────────────────────────
     # Trace the routed unknowns ONE micro-batch at a time in the order the caller handed them (a
     # stratum order — most-likely reacher first), re-evaluating the open obligations after each and
@@ -10246,7 +10352,10 @@ def run_function_profiling(
     )
     while (
         next_routing_action(
-            has_open_obligations=bool(_survivor_mutants) or _lines_incomplete,
+            # A crash-killed mutant is an open obligation too (B-classes, ruling 7).
+            has_open_obligations=bool(_survivor_mutants)
+            or bool(_crash_open)
+            or _lines_incomplete,
             has_remaining_items=bool(_remaining_widen),
             containment_lost=budget_exhausted or not all_contained,
         )
@@ -10441,6 +10550,70 @@ def run_function_profiling(
                     "elapsed_ms": round(_res.elapsed_ms, 1),
                 }
             )
+            if value_search_standing(_res.killed_by) == "open":
+                # Killed by a crash: recorded, and the value search goes on (ruling 7).
+                _crash_open[_mid] = (
+                    _mutant,
+                    _ran_test_ids(_tests_for(_mutant), _res),
+                )
+        # B-classes, ruling 7: each crash-killed mutant meets the tests this batch brought into its
+        # scope, and only a value kill settles it. Its crash kill stands whatever these tests do, so
+        # a no-verdict or passing result here changes nothing but the relation row's cells.
+        for _mid, (_mutant, _ran) in list(_crash_open.items()):
+            if not all_contained:
+                break
+            if budget_ms is not None and _elapsed(start) > budget_ms:
+                budget_exhausted = True
+                break
+            _extra = [t for t in _tests_for(_mutant) if callable_test_id(t) not in _ran]
+            if not _extra:
+                continue
+            _remaining_ms = (
+                budget_ms - _elapsed(start)
+                if budget_ms is not None
+                else _unbounded_ceiling_ms(per_mutant_timeout_ms)
+            )
+            _res = evaluate_mutant(
+                _mutant,
+                _extra,
+                original_func,
+                timeout_ms=_machine_allowance(
+                    baseline_ms, per_mutant_timeout_ms, _remaining_ms
+                ),
+                qualname=qualname,
+                source_path=source_path,
+                step_plan=step_plan,
+                liveness_ceiling_ms=_remaining_ms,
+                record_all_killers=full_matrix,
+            )
+            _ran |= _ran_test_ids(_extra, _res)
+            if not _res.contained:
+                all_contained = False
+                _uncontained_results.append(_res)
+                break
+            _description = _mutant.description
+            if full_matrix and _description in relation_rows:
+                # The cells these tests measured join the row, as `_complete_relation_rows` joins them.
+                for _test_id, _reason in _res.killer_reasons.items():
+                    relation_rows[_description][_test_id] = stronger_kill_reason(
+                        relation_rows[_description].get(_test_id), _reason
+                    )
+                relation_seen[_description] |= {callable_test_id(t) for t in _extra}
+                if _res.killer_scan != "complete":
+                    relation_incomplete.add(_description)
+            if value_search_standing(_res.killed_by) != "settled":
+                continue
+            # Crash -> value kill on its category: `killed` and `total` stand, the reason moves.
+            _cr = results_by_cat[_mutant.category]
+            _cr.killed_by_crash -= 1
+            if _res.killed_by == "assertion":
+                _cr.killed_by_assertion += 1
+            else:
+                _cr.killed_by_exception += 1
+            _upgrade_killed_record(killed_records, _mid, _res)
+            if _res.test_name:
+                kill_matrix[_description] = [_res.test_name]
+            del _crash_open[_mid]
 
     # The widen traced tests the main loop never saw. A mutant it killed from the seed was evaluated
     # against the seed only, so its row would miss a widened test that also kills it: complete each row
@@ -10827,16 +11000,20 @@ def form_b_equivalence(outcomes: list[str]) -> str:
     ``raised`` (the original raised — no codomain evidence). The two non-equivalent reasons are DISTINCT and
     must not fuse — a distinguished perturbation is a real μ⁻ kill, an all-raised one is simply unmeasured:
 
-    * ``distinguished`` — ANY input differs: the perturbation is a real kill, NOT equivalent.
-    * ``no_evidence``   — no ``differ`` but no ``match`` either (every input raised): equivalence unclaimable.
-    * ``equivalent``    — at least one ``match`` and no ``differ``: a runtime candidate-equivalent, the
-                          Form-B mirror of :func:`check_equivalent`'s ``successful_comparisons > 0`` rule.
+    * ``distinguished``        — ANY input differs: the perturbation is a real kill, NOT equivalent.
+    * ``no_evidence``          — no ``differ`` but no ``match`` either (every input raised): equivalence
+                                 unclaimable.
+    * ``candidate_equivalent`` — at least one ``match`` and no ``differ``: a runtime candidate-equivalent,
+                                 the Form-B mirror of :func:`check_equivalent`'s ``successful_comparisons
+                                 > 0`` rule. Named a candidate (B-classes): an agreement on the inputs
+                                 tried is an unsuccessful search for a difference, never a proof, so it
+                                 carries `tce.WARRANT_FORM_B_PROBE`. This code was ``equivalent``.
     """
     if "differ" in outcomes:
         return "distinguished"
     if "match" not in outcomes:
         return "no_evidence"
-    return "equivalent"
+    return "candidate_equivalent"
 
 
 def _speculative_call(
@@ -10955,7 +11132,7 @@ def _check_equivalent_wrapper(
                 outcomes.append("match" if pert_items == orig_items else "differ")
         if blocked or refused:
             return False
-        return form_b_equivalence(outcomes) == "equivalent"
+        return form_b_equivalence(outcomes) == "candidate_equivalent"
     # BLE001: a non-generator or un-compilable original is conservatively NOT equivalent
     except Exception:  # noqa: BLE001
         return False
@@ -11297,9 +11474,13 @@ def run_function_converged(
     # The Mutant OBJECTS of the true survivors (not equivalents), for the target-first widen pass to
     # re-evaluate against unknowns. Keyed by id so the widen can drop one as it moves to killed.
     _survivor_mutants: dict[str, Mutant] = {}
+    # Crash-killed mutants whose search for a VALUE killer is still open (B-classes, ruling 7), each
+    # with the test ids already run against it: the widen runs only the tests it adds.
+    _crash_open: dict[str, tuple[Mutant, set[str]]] = {}
     uncontained_stop = (
         False  # #14: set when a worker could not be stopped — halt all remaining passes
     )
+    from Wesker.ci import callable_test_id
     from Wesker.tce import compute_node_key
 
     _orig_tce_key = compute_node_key(func_node)
@@ -11410,9 +11591,13 @@ def run_function_converged(
                     # both cheaper than the boundary probes and strictly stronger, so it decides
                     # before they run. A miss falls through and costs nothing; different bytecode
                     # is not evidence of inequivalence, so the probes still get their turn.
+                    # A Form B mutant's `mutated_node` is a marker, not its behaviour (the wrapper
+                    # is built at runtime), so bytecode identity can say nothing about it: only a
+                    # compiled mutant can carry the proof's warrant (B-classes).
                     _warrant = (
                         WARRANT_BYTECODE
-                        if nodes_equivalent(
+                        if mutant.wrapper_factory is None
+                        and nodes_equivalent(
                             func_node, mutant.mutated_node, original_key=_orig_tce_key
                         )
                         else ""
@@ -11420,14 +11605,23 @@ def run_function_converged(
                     _probe = equivalence_probe_standing(
                         isolated, bool(_iso_run is not None and _iso_run.memory_cut)
                     )
-                    if _warrant or (
-                        _probe == "probe"
+                    if (
+                        not _warrant
+                        and _probe == "probe"
                         and check_equivalent(
                             func_node,
                             mutant,
                             worker_mem_limit_mb if isolated else None,
                         )
                     ):
+                        # A probe agreement carries ITS warrant (B-classes), never "": a record
+                        # without one could not be told from a proof, and was counted as one.
+                        _warrant = (
+                            WARRANT_FORM_B_PROBE
+                            if mutant.wrapper_factory is not None
+                            else WARRANT_BOUNDARY_PROBE
+                        )
+                    if _warrant:
                         # Preserve every execution fact, including future fields (#18/#28).
                         # Reconstructing a partial record here previously erased phase metadata.
                         result = replace(
@@ -11478,6 +11672,13 @@ def run_function_converged(
                         kill_matrix.setdefault(mutant.description, []).append(
                             result.test_name
                         )
+                    if value_search_standing(result.killed_by) == "open":
+                        # A crash kill never ends the value search (B-classes, ruling 7): the
+                        # widen still runs every test it adds against this mutant.
+                        _crash_open[mutant.mutant_id] = (
+                            mutant,
+                            _ran_test_ids(scoped, result),
+                        )
                 elif result.refusal:
                     # Neither killed nor survived (#28): no survivor record, which every survivor
                     # reader (SARIF, annotations, the witness search) would report as an unpinned
@@ -11485,15 +11686,24 @@ def run_function_converged(
                     # open obligation for the widen: an unknown may kill it, as the full run would.
                     _survivor_mutants[mutant.mutant_id] = mutant
                 elif result.equivalent:
-                    record["equivalent"] = True
+                    # The warrant and its class travel on the record (B-classes); `equivalent`
+                    # on a record means PROVEN, as it does on every count.
+                    _class = equivalence_class(result.equivalence_warrant)
+                    record["equivalence"] = _class
+                    record["equivalence_warrant"] = result.equivalence_warrant
+                    if _class == "proven_equivalent":
+                        record["equivalent"] = True
                     survivor_records.append(record)
-                    # A seed-declared equivalent may be a FALSE equivalent (target-first): `check_equivalent`
-                    # ran against a mutant with an EMPTY seed covering set, so its boundary inputs never
-                    # exercised a branch an unknown test reaches. The widen re-evaluates it too — a
-                    # TRULY equivalent mutant stays equivalent (no test kills it), which is why this is
-                    # sound; a false one is killed, matching a full run that scoped it to that test and
-                    # never reached the equivalence check.
-                    _survivor_mutants[mutant.mutant_id] = mutant
+                    # A seed-declared CANDIDATE may be a FALSE equivalent (target-first):
+                    # `check_equivalent` ran against a mutant with an EMPTY seed covering set, so its
+                    # boundary inputs never exercised a branch an unknown test reaches. The widen
+                    # re-evaluates it too — a truly equivalent mutant stays a survivor (no test kills
+                    # it); a false one is killed, matching a full run that scoped it to that test and
+                    # never reached the equivalence check. A PROVEN equivalent is never re-opened
+                    # (B-classes, ruling 6): identical code cannot be killed, and re-opening it let a
+                    # later no-verdict result overwrite the proof.
+                    if _class != "proven_equivalent":
+                        _survivor_mutants[mutant.mutant_id] = mutant
                 else:
                     survivor_records.append(record)
                     # A true survivor: the widen may kill it with an unknown test the seed never traced.
@@ -11545,9 +11755,60 @@ def run_function_converged(
             else []
         )
         _widen_cut = False
+
+        def _widen_eval(
+            _mutant: Mutant, _scoped: list[Callable[..., None]]
+        ) -> MutantResult:
+            """One widen evaluation of ``_mutant`` against ``_scoped``, in this run's execution mode."""
+            nonlocal _iso_worker, _mem_cut, _mem_enforced
+            _cap_ms = (
+                max(per_mutant_timeout_ms, 50.0 * len(_scoped))
+                if full_matrix
+                else per_mutant_timeout_ms
+            )
+            _remaining_ms = budget_ms - _elapsed(start)
+            if isolated:
+                assert _iso_ctx is not None
+                _res, _iso_worker, _iso_run = _evaluate_isolated(
+                    _iso_worker,
+                    _mutant,
+                    _scoped,
+                    _iso_ctx,
+                    _cap_ms,
+                    step_plan,
+                    original_func,
+                    cause_of=_wrapper_cause_of(
+                        original_func,
+                        getattr(func_node, "name", None),
+                        qualname,
+                        source_path,
+                        _cause_box,
+                        _scoped,
+                        line_cov,
+                        _trace_truncated,
+                    ),
+                )
+                if _iso_run is not None:
+                    _mem_cut = _mem_cut or _iso_run.memory_cut
+                    _mem_enforced = _mem_enforced or _iso_run.mem_enforced
+                return _res
+            return evaluate_mutant(
+                _mutant,
+                _scoped,
+                original_func,  # type: ignore[arg-type]
+                timeout_ms=_machine_allowance(None, _cap_ms, _remaining_ms),
+                qualname=qualname,
+                record_all_killers=full_matrix,
+                source_path=source_path,
+                step_plan=step_plan,
+                liveness_ceiling_ms=_remaining_ms,
+            )
+
         while (
             next_routing_action(
-                has_open_obligations=bool(_survivor_mutants),
+                # A crash-killed mutant is an open obligation too (B-classes, ruling 7): its value
+                # question stays open until a value kill settles it or the applicable list ends.
+                has_open_obligations=bool(_survivor_mutants) or bool(_crash_open),
                 has_remaining_items=bool(_remaining_widen),
                 containment_lost=uncontained_stop or _widen_cut,
             )
@@ -11584,48 +11845,7 @@ def run_function_converged(
                     _widen_cut = True
                     break
                 _scoped = _tests_for(_mutant)
-                _cap_ms = (
-                    max(per_mutant_timeout_ms, 50.0 * len(_scoped))
-                    if full_matrix
-                    else per_mutant_timeout_ms
-                )
-                _remaining_ms = budget_ms - _elapsed(start)
-                if isolated:
-                    assert _iso_ctx is not None
-                    _res, _iso_worker, _iso_run = _evaluate_isolated(
-                        _iso_worker,
-                        _mutant,
-                        _scoped,
-                        _iso_ctx,
-                        _cap_ms,
-                        step_plan,
-                        original_func,
-                        cause_of=_wrapper_cause_of(
-                            original_func,
-                            getattr(func_node, "name", None),
-                            qualname,
-                            source_path,
-                            _cause_box,
-                            _scoped,
-                            line_cov,
-                            _trace_truncated,
-                        ),
-                    )
-                    if _iso_run is not None:
-                        _mem_cut = _mem_cut or _iso_run.memory_cut
-                        _mem_enforced = _mem_enforced or _iso_run.mem_enforced
-                else:
-                    _res = evaluate_mutant(
-                        _mutant,
-                        _scoped,
-                        original_func,  # type: ignore[arg-type]
-                        timeout_ms=_machine_allowance(None, _cap_ms, _remaining_ms),
-                        qualname=qualname,
-                        record_all_killers=full_matrix,
-                        source_path=source_path,
-                        step_plan=step_plan,
-                        liveness_ceiling_ms=_remaining_ms,
-                    )
+                _res = _widen_eval(_mutant, _scoped)
                 if not _res.contained:
                     seen[_mid] = _res
                     uncontained_stop = True
@@ -11677,6 +11897,44 @@ def run_function_converged(
                         _res.test_name
                     )
                 del _survivor_mutants[_mid]
+                if value_search_standing(_res.killed_by) == "open":
+                    # Killed by a crash: recorded, and the value search goes on (ruling 7).
+                    _crash_open[_mid] = (_mutant, _ran_test_ids(_scoped, _res))
+            # B-classes, ruling 7: each crash-killed mutant meets the tests this batch brought into
+            # its scope, and only a value kill settles it. Its crash kill stands whatever these
+            # tests do, so a no-verdict or passing result here changes nothing.
+            for _mid, (_mutant, _ran) in list(_crash_open.items()):
+                if uncontained_stop:
+                    break
+                if _elapsed(start) > budget_ms:
+                    _widen_cut = True
+                    break
+                _extra = [
+                    t for t in _tests_for(_mutant) if callable_test_id(t) not in _ran
+                ]
+                if not _extra:
+                    continue
+                _res = _widen_eval(_mutant, _extra)
+                _ran |= _ran_test_ids(_extra, _res)
+                if not _res.contained:
+                    # The crash kill stands; the run is no longer contained, and says so.
+                    seen[_mid] = replace(
+                        seen[_mid],
+                        contained=False,
+                        uncontained_test=_res.uncontained_test,
+                    )
+                    uncontained_stop = True
+                    break
+                if value_search_standing(_res.killed_by) != "settled":
+                    continue
+                seen[_mid] = _res
+                _upgrade_killed_record(killed_records, _mid, _res)
+                if full_matrix and _res.killed_by_tests:
+                    _held = kill_matrix.setdefault(_mutant.description, [])
+                    _held.extend(t for t in _res.killed_by_tests if t not in _held)
+                elif _res.test_name:
+                    kill_matrix[_mutant.description] = [_res.test_name]
+                del _crash_open[_mid]
 
         # One save for the whole widen — see the same site in `run_function_profiling`.
         if _widen_holder is not None:
@@ -11766,9 +12024,14 @@ def run_function_converged(
             elif result.killed_by == "crash":
                 cr.killed_by_crash += 1
         elif result.equivalent:
+            # KNOWABILITY §10's two classes, counted apart by the one reading of the warrant
+            # (B-classes): a proof leaves the kill rate's denominator, a candidate does not.
             cr.total += 1
-            cr.equivalent += 1
             cr.survived += 1
+            if equivalence_class(result.equivalence_warrant) == "proven_equivalent":
+                cr.equivalent += 1
+            else:
+                cr.candidate_equivalent += 1
         else:
             cr.total += 1
             cr.survived += 1
@@ -11777,6 +12040,7 @@ def run_function_converged(
     total = sum(cr.total for cr in per_cat)
     killed = sum(cr.killed for cr in per_cat)
     equiv = sum(cr.equivalent for cr in per_cat)
+    candidates = sum(cr.candidate_equivalent for cr in per_cat)
     survived = total - killed
     budget_exhausted = _elapsed(start) > budget_ms
 
@@ -11819,6 +12083,7 @@ def run_function_converged(
         total_killed=killed,
         total_survived=survived,
         total_equivalent=equiv,
+        total_candidate_equivalent=candidates,
         universe_size=universe,
         survival_rate=survived / total if total > 0 else 0.0,
         dof_total=dof_total,

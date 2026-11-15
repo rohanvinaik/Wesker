@@ -34,15 +34,28 @@ def swap_pairs(n_positional: int) -> list[tuple[int, int]]:
     return [(i, i + d) for d in range(1, n_positional) for i in range(n_positional - d)]
 
 
-def swap_plan(n_positional: int, budget: int) -> tuple[list[tuple[int, int]], int]:
+def swap_plan(
+    n_positional: int, budget: int, arg_keys: list[str] | None = None
+) -> tuple[list[tuple[int, int]], int]:
     """(pairs ASKED, count WITHHELD) at one call site under a hard budget (pure — pinned).
 
     The asked pairs are the first ``budget`` of :func:`swap_pairs`'s canonical order; every pair past
     them is withheld and counted, so asked + withheld always equals the pair total. The budget is a
     COUNT, never a sentinel: 0 asks nothing and a negative budget is read as 0 — unlike
     ``max_per_category``, where 0 means unlimited, there is no "no cap" value here.
+
+    ``arg_keys`` (W#53) is each positional argument's expression as ``ast.dump`` spells it. A pair
+    whose two keys are equal is NO question: transposing two identical expressions rewrites the call
+    into itself, a mutant byte-identical to its original that nothing can kill. Such a pair is
+    neither asked nor withheld; it is not in the universe at all, and it does not spend the budget.
+    Measured before: ``g(False, False, x)`` generated a SWAP mutant identical to the original, which
+    a reader was then asked to prove equivalent. ``None`` keeps every pair.
     """
-    pairs = swap_pairs(n_positional)
+    pairs = [
+        (i, j)
+        for i, j in swap_pairs(n_positional)
+        if arg_keys is None or arg_keys[i] != arg_keys[j]
+    ]
     asked = pairs[: max(0, budget)]
     return asked, len(pairs) - len(asked)
 

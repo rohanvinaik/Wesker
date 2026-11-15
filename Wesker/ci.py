@@ -38,6 +38,7 @@ from Wesker.engine import (
     run_function_converged,
 )
 from Wesker.filter import filter_categories, prioritize_categories
+from Wesker.rates import kill_rate, rate_pct
 from Wesker.write_authority import WRITE_OUTSIDE_AUTHORITY
 
 # ── ANSI colors for terminal output ──────────────────────────────
@@ -53,7 +54,9 @@ if not sys.stderr.isatty() and not os.environ.get("WESKER_COLOR"):
     _GREEN = _RED = _YELLOW = _DIM = _RESET = ""
 
 
-def _pct_color(pct: int) -> str:
+def _pct_color(pct: int | str) -> str:
+    if isinstance(pct, str):  # `none_scored`: no number, so no grade
+        return _DIM
     if pct == 100:
         return _GREEN
     if pct >= 80:
@@ -2554,6 +2557,7 @@ def profile_codebase(
     total_killed = 0
     total_mutants = 0
     total_equivalent = 0
+    total_candidates = 0
     total_truncated = 0
     truncated_functions: list[dict] = []
     unresolved_functions: list[dict] = []
@@ -2596,7 +2600,10 @@ def profile_codebase(
 
         file_killed = sum(r.get("total_killed", 0) for r in results)
         file_total = sum(r.get("total_mutants", 0) for r in results)
+        # PROVEN equivalents (B-classes): the one count the kill rate excludes. The candidates stay
+        # in its denominator and are counted apart, so the rate can name them.
         file_equiv = sum(r.get("total_equivalent", 0) for r in results)
+        file_candidates = sum(r.get("total_candidate_equivalent", 0) for r in results)
         file_universe = sum(r.get("universe_size", 0) for r in results)
         file_dof = sum(r.get("dof_total", 0) for r in results)
         file_dof_covered = sum(r.get("dof_covered", 0) for r in results)
@@ -2604,6 +2611,7 @@ def profile_codebase(
         total_killed += file_killed
         total_mutants += file_total
         total_equivalent += file_equiv
+        total_candidates += file_candidates
         total_universe += file_universe
         total_dof += file_dof
         total_dof_covered += file_dof_covered
@@ -2690,37 +2698,42 @@ def profile_codebase(
                         "killed": 0,
                         "survived": 0,
                         "equivalent": 0,
+                        "candidate_equivalent": 0,
                     },
                 )
                 agg["total"] += cat_data.get("total", 0)
                 agg["killed"] += cat_data.get("killed", 0)
                 agg["survived"] += cat_data.get("survived", 0)
                 agg["equivalent"] += cat_data.get("equivalent", 0)
+                agg["candidate_equivalent"] += cat_data.get("candidate_equivalent", 0)
 
         if file_total > 0:
-            effective_total = file_total - file_equiv
-            kill_pct = (
-                round(100 * file_killed / effective_total)
-                if effective_total > 0
-                else 100
-            )
+            # The one derivation (`rates.kill_rate`): a file whose every scored mutant is a PROVEN
+            # equivalent is `none_scored`, never 100; one whose survivors are candidates reads their
+            # survival in the rate.
+            kill_pct = kill_rate(file_killed, file_total, file_equiv)
             per_file[target] = {
                 "functions": len(results),
                 "killed": file_killed,
                 "total": file_total,
                 "equivalent": file_equiv,
+                "candidate_equivalent": file_candidates,
                 "universe": file_universe,
                 "dof": file_dof,
                 "dof_covered": file_dof_covered,
                 "dof_pinned": file_dof_pinned,
-                "spec_pct": round(100 * file_dof_pinned / max(file_dof, 1)),
+                "spec_pct": rate_pct(file_dof_pinned, file_dof),
                 "kill_pct": kill_pct,
                 "elapsed_ms": round(file_ms),
             }
             if verbose:
                 c = _pct_color(kill_pct)
                 equiv_note = (
-                    f" {_DIM}({file_equiv} equiv){_RESET}" if file_equiv else ""
+                    f" {_DIM}({file_equiv} proven equiv){_RESET}" if file_equiv else ""
+                ) + (
+                    f" {_DIM}({file_candidates} candidate equiv){_RESET}"
+                    if file_candidates
+                    else ""
                 )
                 coverage = (
                     f" {_DIM}[{file_total}/{file_universe}]{_RESET}"
@@ -2736,25 +2749,29 @@ def profile_codebase(
                 say(f" {_DIM}(no mutants){_RESET}")
 
     elapsed = (time.monotonic() - start) * 1000
-    effective_total = total_mutants - total_equivalent
-    kill_pct = round(100 * total_killed / max(effective_total, 1))
 
     return {
         "total_killed": total_killed,
         "total_mutants": total_mutants,
+        # KNOWABILITY §10's two equivalence classes, apart (B-classes): the PROVEN count, which
+        # `kill_pct` excludes, and the candidates, which stay in its denominator.
         "total_equivalent": total_equivalent,
+        "total_candidate_equivalent": total_candidates,
         "total_universe": total_universe,
         "total_dof": total_dof,
         "total_dof_covered": total_dof_covered,
         # Did the SELECTION reach every behavioral dimension? Under the DOF budget this is
         # the greedy bound being met — a statement about the engine, not about the suite.
-        "dof_pct": round(100 * total_dof_covered / max(total_dof, 1)),
+        "dof_pct": rate_pct(total_dof_covered, total_dof),
         "total_dof_pinned": total_dof_pinned,
         # SPECIFICATION COMPLETENESS — the headline. What fraction of this codebase's
         # behavioral dimensions do its tests actually pin? The denominator comes from the
         # AST, so unlike a kill rate it means the same thing in every repo at every budget.
-        "spec_pct": round(100 * total_dof_pinned / max(total_dof, 1)),
-        "kill_pct": kill_pct,
+        # No dimension at all is `none_scored`, never 0 (B-classes).
+        "spec_pct": rate_pct(total_dof_pinned, total_dof),
+        # Kills of any kind (assertion, exception, crash) over the scored mutants less the
+        # PROVEN equivalents: `rates.kill_rate`, the derivation the engine and the merge share.
+        "kill_pct": kill_rate(total_killed, total_mutants, total_equivalent),
         "total_functions": total_functions,
         # Functions whose profile was cut: the budget ran out (it applies to each function,
         # despite the parameter's name), a worker could not be stopped, or the memory cap was

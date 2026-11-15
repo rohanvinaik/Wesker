@@ -191,4 +191,7 @@ def test_the_plain_cli_keeps_its_own_lines_and_none_of_the_tests(tmp_path):
     assert done.returncode == 0, done.stderr[-1500:]
     assert "LEAK" not in done.stdout + done.stderr
     assert "[1/1] mod.py 4/4" in done.stdout
-    assert "Kill rate: 100% (4/4)" in done.stdout
+    # B-classes: the fraction is the denominator the rate used, named.
+    assert (
+        "Kill rate: 100% (4/4: killed by assertion, exception or crash" in done.stdout
+    )

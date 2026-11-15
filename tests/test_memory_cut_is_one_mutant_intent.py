@@ -283,6 +283,7 @@ def _shape(mutation: dict) -> dict:
                 "total_mutants",
                 "total_killed",
                 "total_equivalent",
+                "total_candidate_equivalent",
                 "total_truncated",
                 "total_unresolved",
                 "total_universe",
@@ -291,7 +292,7 @@ def _shape(mutation: dict) -> dict:
         "cut": sorted(unresolved["mutants"]),
         "cause": unresolved["cause"],
         "survivors": sorted(
-            (s["mutant_id"], bool(s.get("equivalent"))) for s in mutation["survivors"]
+            (s["mutant_id"], s.get("survivor_class", "")) for s in mutation["survivors"]
         ),
         "truncated": mutation["truncated_functions"],
         "memory": (mutation["memory_standing"], mutation["memory_standings"]),
@@ -315,5 +316,10 @@ def test_the_fixture_command_gives_the_same_dispositions_every_time(tmp_path):
     # a worker kept after a cap made `while i <= n` a fourth, for an allocation it never made
     assert len(first["cut"]) == 3
     assert not set(first["cut"]) & {m for m, _ in first["survivors"]}
-    assert [eq for _m, eq in first["survivors"] if eq] == [True]
-    assert first["totals"]["total_equivalent"] == 1
+    # B-classes (ruling 1): the one probe-established equivalent is a CANDIDATE, counted apart from
+    # the proven count `total_equivalent`.
+    assert [c for _m, c in first["survivors"] if "equivalent" in c] == [
+        "candidate_equivalent"
+    ]
+    assert first["totals"]["total_candidate_equivalent"] == 1
+    assert first["totals"]["total_equivalent"] == 0

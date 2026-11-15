@@ -244,8 +244,16 @@ def test_the_hog_fixture_under_isolated_keeps_the_parent_small_and_exits_clean(
     # The equivalent mutant is a SURVIVOR the probe established (`out.append(bytearray(..))` -> an int,
     # which `collect` cannot tell apart: it returns `len(out)`), found by what it changes. The old
     # assertion `total_equivalent == 0` held only while the run stopped before reaching it.
-    equivalent = [s for s in survivors.values() if s.get("equivalent")]
-    assert [s["change"].split(" → ")[1] for s in equivalent] == [
+    # B-classes (ruling 1): a probe agreement is a CANDIDATE-equivalent, never proven, so it is counted
+    # apart from `total_equivalent` (the proven count) and carries the probe's warrant.
+    candidates = [
+        s
+        for s in survivors.values()
+        if s.get("survivor_class") == "candidate_equivalent"
+    ]
+    assert [s["change"].split(" → ")[1] for s in candidates] == [
         "out.append(8 * 1024 * 1024)"
     ]
-    assert mutation["total_equivalent"] == 1
+    assert [s["equivalence_warrant"] for s in candidates] == ["boundary_probe"]
+    assert mutation["total_candidate_equivalent"] == 1
+    assert mutation["total_equivalent"] == 0

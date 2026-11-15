@@ -51,6 +51,37 @@ from typing import Any
 #: share a label: promoting `candidate-equivalent — UNPROVEN` to `equivalent` by assertion is
 #: the one discipline the whole tool's credibility rests on.
 WARRANT_BYTECODE = "bytecode_identity"
+#: The warrant of a boundary-probe agreement (`engine.check_equivalent`): no input Wesker tried
+#: distinguished the mutant from the original. A HEURISTIC, so its class is a candidate, never proven.
+WARRANT_BOUNDARY_PROBE = "boundary_probe"
+#: The warrant of a Form-B (runtime-wrapper) agreement (`engine.form_b_equivalence`): the wrapper
+#: matched the original on every boundary input that produced a value. A candidate for the same reason.
+WARRANT_FORM_B_PROBE = "form_b_probe"
+
+
+def equivalence_class(warrant: str) -> str:
+    """KNOWABILITY §10's class of one equivalence record, read off its warrant (B-classes, pure — pinned).
+
+    "The honest operational result records observed kills, proven equivalences, and unresolved
+    candidate-equivalents separately." Every reader of an equivalence (the engine's aggregation, the
+    rollup, the merge, SARIF, the Action, metrics, Detective) asks THIS function, so the split is made
+    once. Before it, a probe agreement was counted exactly like a bytecode proof and excluded from the
+    kill rate's denominator: a function returning 1 only at ``x == 12345`` read 100%.
+
+      "proven_equivalent"     the bytecode warrant: identical code cannot behave differently
+      "candidate_equivalent"  any other warrant, a probe's or one this engine does not recognise:
+                              an unsuccessful search for a difference, which never proves one absent
+      "not_equivalent"        no warrant: no equivalence was established
+
+    An unrecognised warrant is a candidate, never proven: only a proof promotes, and promoting by
+    assertion is the move this module exists to refuse.
+    """
+    if warrant == WARRANT_BYTECODE:
+        return "proven_equivalent"
+    if warrant:
+        return "candidate_equivalent"
+    return "not_equivalent"
+
 
 #: The filename every TCE compilation carries: both sides of a comparison must compile under the
 #: same name, or the code objects differ on `co_filename` alone.

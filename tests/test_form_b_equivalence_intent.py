@@ -24,7 +24,9 @@ def _node(src):
 
 # ─── the pure verdict ───
 def test_form_b_equivalence_names_the_three_outcomes():
-    assert form_b_equivalence(["match", "match"]) == "equivalent"
+    # B-classes (KNOWABILITY §10): an agreement on the inputs tried is a CANDIDATE, named as one; this
+    # code was "equivalent", which a reader could not tell from a proof.
+    assert form_b_equivalence(["match", "match"]) == "candidate_equivalent"
     assert (
         form_b_equivalence(["match", "differ"]) == "distinguished"
     )  # any differ → a real kill

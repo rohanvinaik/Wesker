@@ -69,7 +69,13 @@ from .memory_guard import over_budget as _over_budget
 from .memory_guard import reclaim as _reclaim
 from .memory_guard import resolve_budget as _resolve_budget
 from .memory_guard import run_baseline_bytes as _mem_baseline
-from .mu_minus import GENERATOR_MATERIALIZE_CAP, YIELD_MODES, begin_test, form_b
+from .mu_minus import (
+    GENERATOR_MATERIALIZE_CAP,
+    YIELD_MODES,
+    begin_test,
+    form_b,
+    operator_of,
+)
 from .rates import kill_rate, rate_pct, survivor_class
 from .subsumption import distinct_obligations as _distinct_obligations
 from .subsumption import redundancy_groups
@@ -214,6 +220,17 @@ class Mutant:
     wrapper_factory: Callable[..., Any] | None = field(
         default=None, compare=False, repr=False
     )
+    # The μ⁻ sign (slice 1, Task W): the catalog operator that realizes this mutant's sub-mode, and the
+    # raw sub-mode itself. "" for every μ⁺ mutant. Appended last: construction is by keyword, and a field
+    # inserted mid-list would shift any positional construction.
+    operator: str = ""
+    mode: str = ""
+
+    @property
+    def polarity(self) -> str:
+        """``negative`` for a μ⁻ (OUTPUT) mutant, ``positive`` otherwise. A property, not a field: a field
+        would need every μ⁺ generator to set it."""
+        return "negative" if self.category == MutationCategory.OUTPUT else "positive"
 
 
 @dataclass
@@ -880,6 +897,9 @@ class ProfilingResult:
                 "mutant": r.get("mutant"),
                 "category": r.get("category"),
                 "mutated_line": r.get("mutated_line"),
+                "polarity": r.get("polarity"),
+                "operator": r.get("operator"),
+                "mode": r.get("mode"),
                 "dimension": r.get("dimension"),
                 "change": r.get("change", ""),
                 "diff_summary": r.get("diff_summary", ""),
@@ -3754,6 +3774,8 @@ def _generate_output_wrappers(
                 mutated_line=lineno,
                 dimension=f"OUTPUT:{mode}:{lineno}",
                 wrapper_factory=factory,
+                operator=operator_of(mode),
+                mode=mode,
             )
         )
     return mutants
@@ -3779,7 +3801,7 @@ def isolated_mutant_node(mutant: Mutant) -> ast.AST:
     ``--isolated`` while the in-process run killed them. Every isolated verdict on them was a false
     survivor. Its isolated twin is the decorated definition, the same ``form_b`` perturbation the
     in-process factory builds, so the two observations measure one mutant."""
-    mode = mutant.dimension.split(":")[1] if mutant.dimension.count(":") >= 2 else ""
+    mode = mutant.mode
     if mutant.wrapper_factory is not None and mode in YIELD_MODES:
         original = mutant.original_node
         if isinstance(original, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -3859,6 +3881,8 @@ def _generate_output_perturbations(
                         target_index=i,
                         mutated_line=transformer.mutated_lineno,
                         dimension=keys[i] if i < len(keys) else "",
+                        operator=operator_of(mode),
+                        mode=mode,
                     )
                 )
 
@@ -10160,6 +10184,9 @@ def run_function_profiling(
                         "mutant": mutant.description,
                         "category": mutant.category.value,
                         "mutated_line": mutant.mutated_line,
+                        "polarity": mutant.polarity,
+                        "operator": mutant.operator,
+                        "mode": mutant.mode,
                         "dimension": mutant.dimension,
                         "change": _mutant_change(mutant),
                         "diff_summary": _mutant_diff(mutant),
@@ -10251,6 +10278,9 @@ def run_function_profiling(
                         "mutant": mutant.description,
                         "category": mutant.category.value,
                         "mutated_line": mutant.mutated_line,
+                        "polarity": mutant.polarity,
+                        "operator": mutant.operator,
+                        "mode": mutant.mode,
                         "dimension": mutant.dimension,
                         "change": _mutant_change(mutant),
                         "killed_by": result.killed_by,
@@ -10275,6 +10305,9 @@ def run_function_profiling(
                         "mutant": mutant.description,
                         "category": mutant.category.value,
                         "mutated_line": mutant.mutated_line,
+                        "polarity": mutant.polarity,
+                        "operator": mutant.operator,
+                        "mode": mutant.mode,
                         "dimension": mutant.dimension,
                         "change": _mutant_change(mutant),
                         "diff_summary": _mutant_diff(mutant),
@@ -10542,6 +10575,9 @@ def run_function_profiling(
                     "mutant": _mutant.description,
                     "category": _mutant.category.value,
                     "mutated_line": _mutant.mutated_line,
+                    "polarity": _mutant.polarity,
+                    "operator": _mutant.operator,
+                    "mode": _mutant.mode,
                     "dimension": _mutant.dimension,
                     "change": _mutant_change(_mutant),
                     "killed_by": _res.killed_by,
@@ -11640,6 +11676,9 @@ def run_function_converged(
                     "mutant": mutant.description,
                     "category": mutant.category.value,
                     "mutated_line": mutant.mutated_line,
+                    "polarity": mutant.polarity,
+                    "operator": mutant.operator,
+                    "mode": mutant.mode,
                     "dimension": mutant.dimension,
                     "change": _mutant_change(mutant),
                     "diff_summary": _mutant_diff(mutant),
@@ -11880,6 +11919,9 @@ def run_function_converged(
                     "mutant": _mutant.description,
                     "category": _mutant.category.value,
                     "mutated_line": _mutant.mutated_line,
+                    "polarity": _mutant.polarity,
+                    "operator": _mutant.operator,
+                    "mode": _mutant.mode,
                     "dimension": _mutant.dimension,
                     "change": _mutant_change(_mutant),
                     "diff_summary": _mutant_diff(_mutant),

@@ -98,7 +98,7 @@ def test_fork2_typed_perturbation_kills_by_assertion_never_a_crash(tmp_path):
                 max_per_category=0,
                 observed_return_types=frozenset({"int"}),
             )
-            if m.dimension.split(":")[1] == "return_negate"
+            if m.mode == "return_negate"
         ]
 
         def case():
@@ -111,8 +111,8 @@ def test_fork2_typed_perturbation_kills_by_assertion_never_a_crash(tmp_path):
 
 
 def _sub_mode(m):
-    # dimension is "OUTPUT:<mode>:<lineno>"
-    return m.dimension.split(":")[1] if m.dimension else ""
+    # the sub-mode the mutant carries as a field (Task W), not parsed from its dimension
+    return m.mode
 
 
 def test_default_policy_generates_no_output_mutant():
@@ -217,7 +217,7 @@ def test_a_nested_functions_return_is_not_the_targets_codomain():
     src = "def f(x):\n    def g(y):\n        return y + 1\n    return g(x)\n"
     muts = _form_a_mutants(src)
     # The outer `return g(x)` is line 4; the nested `return y + 1` is line 3 — never a target.
-    lines = {int(m.dimension.split(":")[2]) for m in muts if m.dimension}
+    lines = {m.mutated_line for m in muts if m.dimension}
     assert lines == {4}, lines
 
 

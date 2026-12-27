@@ -464,3 +464,22 @@ MU_MINUS_CATALOG: tuple[MuMinusOperator, ...] = (
         "determines no such target",
     ),
 )
+
+
+def operator_of(mode: str) -> str:
+    """The catalog operator key that realizes ``mode``, or ``""`` when no catalog row contains it.
+
+    ``mode`` is a bare sub-mode (``return_none``) or a category-qualified one (``OUTPUT:return_none``).
+    A row contains it when its ``modes`` tuple holds ``OUTPUT:<mode>`` or ``mode`` as given. Where
+    several rows contain it, the row whose status is ``built`` is the key: ``return_const`` is ``const``
+    (built), not ``0`` (realized_by it), and ``return_drop`` is ``drop`` (built), not ``dict`` (partial).
+    A mode in two built rows is a catalog bug and raises ``ValueError``. Where several rows contain it
+    and none is built, the first of them in catalog order is the key."""
+    names = {mode, f"OUTPUT:{mode}"}
+    rows = [op for op in MU_MINUS_CATALOG if names.intersection(op.modes)]
+    built = [op.key for op in rows if op.status == "built"]
+    if len(built) > 1:
+        raise ValueError(f"mode {mode!r} is in two built catalog rows: {built}")
+    if built:
+        return built[0]
+    return rows[0].key if rows else ""

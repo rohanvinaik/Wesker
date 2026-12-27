@@ -112,7 +112,7 @@ def _perturbed_fn(mode: str, src: str = "def f(v):\n    return v\n"):
 
 
 def _sub_mode(m) -> str:
-    return m.dimension.split(":")[1] if m.dimension else ""
+    return m.mode
 
 
 def _cases():

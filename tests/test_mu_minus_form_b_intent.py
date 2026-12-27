@@ -62,7 +62,7 @@ def _form_b(src: str) -> dict:
     muts = generate_mutants(_node(src), {MutationCategory.OUTPUT}, max_per_category=0)
     out = {}
     for m in muts:
-        mode = m.dimension.split(":")[1]
+        mode = m.mode
         if mode in YIELD_MODES + CALL_MODES:
             out[mode] = m
     return out

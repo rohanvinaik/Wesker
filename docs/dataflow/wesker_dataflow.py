@@ -212,13 +212,21 @@ def detective_audit(kill_matrix: str, totals: str, line_coverage: str) -> str:
     return "audit"
 
 
+@tag(layer="wired_out")
+def detective_honest_cover_universe(static_subsumed: str) -> str:
+    """Detective.converge (converge.py:3167-3172): frozenset(final_result.static_subsumed) is passed to
+    exact_minimal_cover_2axis, so statically subsumed mutant ids are not obligations in the minimum
+    cover (slice 3 Task D, section 13). The one production reader of static_subsumed outside Wesker."""
+    return "honest_cover_universe"
+
+
 # ───────────────────────── derived but DANGLING (nothing downstream reads them) ─────────────────────────
 
 
 @tag(layer="dangling")
 def distinct_obligations(kill_matrix: str, survivor_records: str, static_subsumed: str) -> str:
     """ProfilingResult.distinct_obligations (engine.py:840) -> subsumption.distinct_obligations. Emitted
-    in to_dict (engine.py:1022); no consumer in Wesker, Detective or Uroboros reads it."""
+    in to_dict (engine.py:1022); test-only: no production reader (only tests/test_static_subsumption_fold.py)."""
     return "distinct_obligations"
 
 
@@ -240,6 +248,7 @@ DECLARED_OUTPUTS = {
     "profiling_result",
     "detective_survivor_sign_carrier",
     "detective_audit",
+    "detective_honest_cover_universe",
 }
 
 

@@ -1,11 +1,11 @@
 # Wesker dataflow
 
-What Wesker is, what it does, and what flows where, as a checkable fact. Measured on `main`, Wesker 1.2.2, 2026-12-28. Read-only survey: Wesker's code was not changed; this file and `docs/dataflow/wesker_dataflow.py` are the only additions.
+What Wesker is, what it does, and what flows where, as a checkable fact. Measured on `main`, Wesker 1.2.2, 2026-12-28; refreshed at HEAD `7164222` (Wesker 1.3.0, 2026-12-29). Read-only survey: Wesker's code was not changed; this file and `docs/dataflow/wesker_dataflow.py` are the only additions. Refresh note: Detective now reads `static_subsumed` (`Detective/converge.py:3167-3172`); §C1, §D and §E are corrected accordingly.
 
 **Method (three tools, per `project-composition.md`).**
 - **aider-map**: the PageRank symbol map selected the centre of the package: `engine.py` (generation, measurement, `ProfilingResult`), `ci.py` (discovery, profiling entry points), `filter.py`, `subsumption.py`, `mu_minus.py`, `policy.py`.
 - **Serena** (Wesker activated, session `68c6e3c8`): `find_referencing_symbols` on `generate_mutants`, `run_function_profiling`, `evaluate_mutant`. This gave the real producers/consumers inside `engine.py` and the tests. Serena's references cover Wesker only (the active project), so cross-repo consumers were checked with a second pass: an `ast` reference scan (`Name`, `Attribute`, import-alias nodes) over Wesker, Detective, Uroboros and Wesker's tests. Every "no consumer" claim below is from that scan, not from a text grep.
-- **Hamilton**: the core dataflow is modelled in `docs/dataflow/wesker_dataflow.py` (33 nodes: 27 functions and 6 external inputs). The wiring below is read off the built driver.
+- **Hamilton**: the core dataflow is modelled in `docs/dataflow/wesker_dataflow.py` (34 nodes: 28 functions and 6 external inputs). The wiring below is read off the built driver.
 
 Limits stated up front: Hamilton node bodies are stubs (only the wiring is the claim); the model is the core, not all 816 symbols; dynamic dispatch (`__import__("Wesker.mu_minus", ...)` in the Form B decorator, `getattr`, pytest hooks) is not in a reference scan.
 
@@ -45,7 +45,7 @@ Model: `docs/dataflow/wesker_dataflow.py`. Reproduce:
 cd ~/tools/Wesker && uv run --with 'apache-hamilton[visualization]' python docs/dataflow/wesker_dataflow.py
 ```
 
-It builds the driver, prints the node list, the sinks, the orphans and the DOT. Result: **33 nodes** (27 computed, 6 inputs: `func_node`, `two_sign`, `is_pure`, `cached_state`, `project_root`, `source_file`).
+It builds the driver, prints the node list, the sinks, the orphans and the DOT. Result: **34 nodes** (28 computed, 6 inputs: `func_node`, `two_sign`, `is_pure`, `cached_state`, `project_root`, `source_file`).
 
 Edges (value ← what it consumes):
 
@@ -78,18 +78,20 @@ empirical_redundancy_groups ← kill_matrix                  (dangling)
 mu_minus_catalog_standing   ← mu_minus_mutants             (dangling)
 ```
 
-Sinks (nothing consumes them): `profiling_result`, `detective_audit`, `detective_survivor_sign_carrier` (declared outputs: the consumer is outside the model) and three orphans below.
+Also wired out (refresh): `detective_honest_cover_universe ← static_subsumed`.
+
+Sinks (nothing consumes them): `profiling_result`, `detective_audit`, `detective_survivor_sign_carrier`, `detective_honest_cover_universe` (declared outputs: the consumer is outside the model) and three orphans below.
 
 ## C. Orphans and unwired code (the reveal)
 
 Checked by `ast` reference scan across Wesker, Detective, Uroboros and Wesker's tests.
 
-**C1. Output nothing consumes (the slice-3 Task W product).**
-- **`ProfilingResult.static_subsumed`** (`engine.py:703`, emitted at `engine.py:1024`, set at `engine.py:10865` and `12165`). Its docstring says "carried whole so a merge and Detective read one set". The scan finds **no reader of `static_subsumed` in Detective or Uroboros, and none in Wesker's shard merge** (`shards.py`, `action.py`). The only in-package reader is `ProfilingResult.distinct_obligations`.
-- **`ProfilingResult.distinct_obligations`** (`engine.py:840`) → `subsumption.distinct_obligations` (`subsumption.py:69`). Emitted in `to_dict` (`engine.py:1022`); read by no production code outside Wesker's own tests. It is the only place the static set changes a number, and that number has no consumer.
+**C1. Slice-3 Task W product: one external reader, one test-only orphan.**
+- **`ProfilingResult.static_subsumed`** (`engine.py:703`, emitted at `engine.py:1024`, set at `engine.py:10865` and `12165`). Its docstring says "carried whole so a merge and Detective read one set". **Detective reads it** (refresh; not true when this file was first written): `Detective/converge.py:3167-3172` passes `frozenset(getattr(final_result, "static_subsumed", None) or {})` to `exact_minimal_cover_2axis`, so statically subsumed ids are not obligations in the minimum cover (slice 3 Task D, §13; Detective commit `fba502a`). A missing or empty set (older engine) reads as empty. The scan finds no reader in Uroboros, and none in Wesker's shard merge (`shards.py`, `action.py`). The only in-package reader is `ProfilingResult.distinct_obligations`.
+- **`ProfilingResult.distinct_obligations`** (`engine.py:840`) → `subsumption.distinct_obligations` (`subsumption.py:69`). Emitted in `to_dict` (`engine.py:1022`); read by no production code anywhere (a test-only orphan: only `tests/test_static_subsumption_fold.py`). It is the only place inside Wesker where the static set changes a number, and that number has no production consumer; Detective's cover reads the raw `static_subsumed` set instead.
 - **`empirical_redundancy_groups`** (`engine.py:828`, emitted at `1058`): presentation only; no production reader.
 
-Consequence: Task W marks mutants, but **nothing downstream changes behaviour on the mark**. Marked mutants are still generated, still measured (`static_subsumption` is called after `generate_mutants` and before the shard slice, `engine.py:9910`), and still counted in `total_mutants`, `universe_size`, `survivor_records`. That is as ruled ("mark, don't shrink"), but it means the marks are currently an unread annotation. For the thesis, σ(R) has to read `static_subsumed` from the result; today only Wesker's own `distinct_obligations` does.
+Consequence: Task W marks mutants; **Wesker itself changes no behaviour on the mark**, and the one downstream behaviour change is Detective's minimum-cover universe. Marked mutants are still generated, still measured (`static_subsumption` is called after `generate_mutants` and before the shard slice, `engine.py:9910`), and still counted in `total_mutants`, `universe_size`, `survivor_records`. That is as ruled ("mark, don't shrink"), but inside Wesker the marks are an annotation. Detective's cover reads them (`converge.py:3172`); Wesker's own `distinct_obligations` does not reach production.
 
 **C2. Code with no production caller.**
 - `run_function_sampling` (`engine.py:9003`): exported in `__init__.py`, no caller in Wesker, Detective or tests-as-production. A third measurement loop that nothing runs.
@@ -110,7 +112,7 @@ Consequence: Task W marks mutants, but **nothing downstream changes behaviour on
 | survivor record `{mutant_id, polarity, operator, mode}` | `run_function_profiling` | `Detective/engine.py:3661` (`_sign_of`), `4073` → `Detective/equivalence.py:2447–2517`, `2709` (the unclassified sign carrier). This is the wired μ⁻ flow |
 | `kill_matrix` | `run_function_profiling` / `converged` | `Detective/audit.py` (`573–694`, `1466`), `Wesker.subsumption.redundancy_groups` |
 | `universe_size` | `estimate_universe_size` `engine.py:10935` | `policy.py:444`, `filter.py:178–188`, `engine.py:11467`, `Detective/converge.py:3199` |
-| `static_subsumed` | `static_subsumption` `subsumption.py:317` | **only** `ProfilingResult.distinct_obligations` (see C1) |
+| `static_subsumed` | `static_subsumption` `subsumption.py:317` | `ProfilingResult.distinct_obligations` (test-only) and `Detective/converge.py:3167-3172` → `exact_minimal_cover_2axis` (see C1) |
 | categories set | `filter_categories` `filter.py:93` | `ci.py:1343`, `1436`; `Detective/engine.py:1212`, `1596`, `plan.py:86–90` |
 | policy id | `mutation_policy()` `policy.py` | `action.py:1167–1175`, `Detective/verdict_cache.py:245–250` (cache key) |
 
@@ -122,10 +124,10 @@ Consequence: Task W marks mutants, but **nothing downstream changes behaviour on
 
 **Claimed but not realized in the dataflow.**
 1. **μ⁻ is opt-in.** `filter_categories(..., two_sign=False)` by default (`filter.py:93`). Unless a caller passes `two_sign=True` (Detective forwards its own `two_sign` option, default False, `Detective/engine.py:1212`), no μ⁻ mutant exists. Wesker's own Path W (`ci.py:1343`, `1436`) calls `filter_categories(func_node)` with no `two_sign`, so **Wesker run by itself never generates μ⁻**.
-2. **There is no "distinction" object.** What Wesker generates is a mutant, not a candidate distinction. The pairing of μ⁺ and μ⁻ is a property (`polarity`), and the only structure over the generated set is `static_subsumed` (marked, unread, C1) and `empirical_redundancy_groups` (presentation, unread, C1). Selecting among distinctions (σ(R)) therefore cannot be a Wesker output today: there is nothing in the flow that consumes `static_subsumed` or ranks mutants by distinct obligations.
+2. **There is no "distinction" object.** What Wesker generates is a mutant, not a candidate distinction. The pairing of μ⁺ and μ⁻ is a property (`polarity`), and the only structure over the generated set is `static_subsumed` (marked; read by Detective's cover, C1) and `empirical_redundancy_groups` (presentation, unread, C1). Selecting among distinctions (σ(R)) therefore cannot be a Wesker output today: Detective consumes `static_subsumed` to exclude subsumed ids from the cover universe, but nothing ranks mutants by distinct obligations (`distinct_obligations` is test-only).
 3. **The catalog is a table, not the generator** (C2): the operators μ⁻ is said to realize (`MU_MINUS_CATALOG`, 38 rows) do not decide what `generate_mutants` produces.
 4. **Two measurement loops.** The full "generate → measure → kill → equivalence → coverage" loop described by the converged path is not the loop Detective runs. Where a spec places a computation "in Wesker", it must say which loop: `run_function_converged` (own CLI) or `run_function_profiling` (Detective's).
-5. **Task W's output has no reader** (C1). The claim "a merge and Detective read one set" (`engine.py:1023`) is not true of the code as it stands.
+5. **Task W's output has one external reader** (C1): Detective's cover (`converge.py:3167-3172`). The "a merge ... read one set" half of the `engine.py:1023` comment is still unrealized: no shard merge reads it.
 
 ## F. Not covered
 

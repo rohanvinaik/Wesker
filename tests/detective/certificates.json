@@ -372,6 +372,16 @@
     "refusal": "",
     "standing": "complete"
   },
+  "Wesker/subsumption.py::subsumption_reason": {
+    "cut_reasons": [],
+    "function_digest": "93c49569bfb0fa56",
+    "modulo": {
+      "candidate_equivalent": [],
+      "crash_class": []
+    },
+    "refusal": "",
+    "standing": "complete"
+  },
   "Wesker/swap_plan.py::swap_label": {
     "cut_reasons": [],
     "function_digest": "a4e1a445376e3f60",

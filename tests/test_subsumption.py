@@ -72,7 +72,7 @@ def test_distinct_obligations_counts_groups_plus_each_survivor():
     cannot drift."""
     matrix = {"A": ["t1"], "B": ["t1"], "C": ["t2"], "s": []}
     assert redundancy_groups(matrix) == [["A", "B"], ["C"]]
-    assert distinct_obligations(matrix, survivors=3) == 5
+    assert distinct_obligations(matrix, {"s", "x", "y"}, set()) == 5
 
 
 def test_profiling_result_surfaces_redundancy_without_shrinking_the_universe():
@@ -89,6 +89,8 @@ def test_profiling_result_surfaces_redundancy_without_shrinking_the_universe():
         universe_size=4,
         # A and B are killed by exactly the same tests; C by a different one.
         kill_matrix={"A": ["t1", "t2"], "B": ["t1", "t2"], "C": ["t3"]},
+        # The one survivor, named by id (the count reads survivor_records, which counts total_survived).
+        survivor_records=[{"mutant_id": "S1", "mutant": "S1: survivor"}],
     )
     assert r.empirical_redundancy_groups == [["A", "B"], ["C"]]
     # 2 killed-groups + 1 survivor = 3 distinct obligations behind 4 mutants.

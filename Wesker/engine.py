@@ -78,7 +78,7 @@ from .mu_minus import (
 )
 from .rates import kill_rate, rate_pct, survivor_class
 from .subsumption import distinct_obligations as _distinct_obligations
-from .subsumption import redundancy_groups
+from .subsumption import redundancy_groups, static_subsumption
 from .swap_plan import SWAP_PAIR_BUDGET, swap_label, swap_plan
 from .tce import (
     WARRANT_BOUNDARY_PROBE,
@@ -697,6 +697,10 @@ class ProfilingResult:
     proof_basis: tuple[tuple[str, str], ...] = ()
     per_category: list[CategoryResult] = field(default_factory=list)
     kill_matrix: dict[str, list[str]] = field(default_factory=dict)
+    #: Statically subsumed mutants (slice 3, Task W): mutant id -> the structural reason it creates no
+    #: independent distinction, decided from the function's AST before anything runs. Carried whole. It
+    #: never shrinks total_mutants, universe_size, COMPLETE or survivor_records.
+    static_subsumed: dict[str, str] = field(default_factory=dict)
     #: THE PER-TEST KILL RELATION (Detective #145): ``mutant description -> {test id: that test's own
     #: kill reason}`` for every scored killed mutant, EVERY test that kills it and not only the first.
     #: `kill_matrix` credits each mutant to the first covering test that killed it, which is a fact
@@ -840,8 +844,25 @@ class ProfilingResult:
         own distinct gap (a survivor's empty killer set means "nothing detected this", never "these
         behave the same"). The honest, actionable number behind a large kill/survivor list —
         presentation only, and never a denominator a completeness claim rests on.
+
+        Over the obligation universe (Task W): a statically subsumed mutant is not an obligation, so it
+        leaves the count whether it was killed or survived. The kill matrix is keyed by description, so
+        it is re-keyed by mutant id through the killed records that name each description; a description
+        with no killed record cannot be proven subsumed and keeps its own key. Survivors are read from
+        ``survivor_records``, which counts the same set as ``total_survived``.
         """
-        return _distinct_obligations(self.kill_matrix, self.total_survived)
+        id_of = {
+            record["mutant"]: record["mutant_id"] for record in self.killed_records
+        }
+        kill_by_id = {
+            id_of.get(description, description): killers
+            for description, killers in self.kill_matrix.items()
+        }
+        return _distinct_obligations(
+            kill_by_id,
+            {record["mutant_id"] for record in self.survivor_records},
+            set(self.static_subsumed),
+        )
 
     @property
     def not_entered_causes(self) -> dict[str, int]:
@@ -999,6 +1020,8 @@ class ProfilingResult:
             # collapsed, each survivor its own). A reporting view over the SAME full universe —
             # `total_mutants`/`universe_size`/`COMPLETE` are unchanged; this never shrinks them.
             "distinct_obligations": self.distinct_obligations,
+            # Statically subsumed mutants (Task W), carried whole so a merge and Detective read one set.
+            "static_subsumed": dict(self.static_subsumed),
             "coverage_depth": self.coverage_depth,
             "execution_mode": self.execution_mode,
             "fast_mode": self.fast_mode,
@@ -9881,6 +9904,10 @@ def run_function_profiling(
             observed_return_types=observed_return_types,
         )
     )
+    # Statically subsumed mutants (Task W) are decided over the FULL generated list, before the shard
+    # slice below: the set is a property of the function, so every shard of one run carries the same
+    # set and a merge can union them. Structure only; nothing here runs a mutant.
+    static_subsumed = static_subsumption(func_node, mutants)
     # Shard for parallel evaluation: generation is deterministic, so mutants[a:b] here is
     # the SAME set a serial run would evaluate at those indices — a worker owns one slice
     # and the parent merges. The baseline line-coverage/failing pass below still runs over
@@ -10835,6 +10862,7 @@ def run_function_profiling(
         survival_rate=survived / total if total > 0 else 0.0,
         per_category=per_cat,
         kill_matrix=kill_matrix,
+        static_subsumed=static_subsumed,
         kill_relation={
             mutant: dict(sorted(relation_rows[mutant].items()))
             for mutant in sorted(relation_rows)
@@ -11542,6 +11570,10 @@ def run_function_converged(
     # One loop budget for this function across every pass and the widen (W#27): each test's
     # original count is measured once and reused by every mutant.
     step_plan = step_plan_from_env()
+    # The statically subsumed set (Task W) is decided over the union of the unique mutants the passes
+    # generate: each pass regenerates the function under its own pass index, and a mutant the budget
+    # never reaches is still part of the function's structure. Collected here, read after the loop.
+    _generated_universe: dict[str, Mutant] = {}
 
     try:
         for pass_idx in range(passes):
@@ -11555,6 +11587,7 @@ def run_function_converged(
                 category_order=category_order,
             )
             for mutant in mutants:
+                _generated_universe.setdefault(mutant.mutant_id, mutant)
                 if mutant.mutant_id in seen:
                     continue
                 if _elapsed(start) > budget_ms:
@@ -12118,6 +12151,8 @@ def run_function_converged(
     else:
         _memory_standing = memory_enforcement_standing(_mem_enforced)
 
+    # Statically subsumed mutants (Task W) over the union of unique generated mutants (see above).
+    static_subsumed = static_subsumption(func_node, _generated_universe.values())
     return ProfilingResult(
         function_key=func_key,
         categories_tested=len(per_cat),
@@ -12127,6 +12162,7 @@ def run_function_converged(
         total_equivalent=equiv,
         total_candidate_equivalent=candidates,
         universe_size=universe,
+        static_subsumed=static_subsumed,
         survival_rate=survived / total if total > 0 else 0.0,
         dof_total=dof_total,
         dof_covered=len(dims_covered),
